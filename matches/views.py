@@ -33,16 +33,18 @@ def league_list(request):
     ])
 
 
-def _run(league, overrides, modifier_keys, n):
+def _run(league, overrides, modifier_keys, n, seed=None):
     teams = list(Team.objects.filter(league=league).values(
         'id', 'name', 'short_name', 'points', 'goal_diff', 'goals_for', 'attack', 'defense'))
     fixtures_qs = Match.objects.filter(league=league, played=False)
     fixtures = [{'id': m.id, 'home': m.home_id, 'away': m.away_id} for m in fixtures_qs]
+    live = {m.id: (m.home_goals or 0, m.away_goals or 0, max(0.0, (90 - m.minute) / 90), m.home_mult, m.away_mult)
+            for m in fixtures_qs if m.status == 'live'}
     mods = {}
     for m in TeamModifier.objects.filter(league=league, key__in=modifier_keys):
         a, d = mods.get(m.team_id, (1.0, 1.0))
         mods[m.team_id] = (a * m.attack_mult, d * m.defense_mult)
-    rank, pts = engine.simulate(teams, fixtures, overrides, mods, n=n)
+    rank, pts = engine.simulate(teams, fixtures, overrides, mods, n=n, seed=seed, live=live)
     probs = engine.summarize(teams, rank, pts, league.champion_spots,
                              league.top_spots, league.relegation_spots)
     rows = [{**t, **probs[t['id']]} for t in teams]
@@ -148,3 +150,50 @@ def key_matches(request, league_id):
                     'swing': round(w - l, 1), 'title_if_win': w, 'title_if_lose': l})
     out.sort(key=lambda x: -x['swing'])
     return Response({'base_title': base, 'matches': out[:3]})
+
+
+# ---------- Matchday Live ----------
+import os  # noqa: E402
+
+from rest_framework.exceptions import PermissionDenied  # noqa: E402
+
+from .live import apply_event, snapshot_data  # noqa: E402
+from .models import MatchEvent, ProbSnapshot  # noqa: E402
+
+
+@api_view(['POST'])
+def live_event(request, match_id):
+    """경기 이벤트 입력 (운영/데이터 피드용: X-Admin-Key 필요)."""
+    if request.headers.get('X-Admin-Key') != os.getenv('ADMIN_API_KEY', 'dev-admin-key'):
+        raise PermissionDenied('admin key required')
+    match = Match.objects.select_related('home', 'away', 'league').get(pk=match_id)
+    kind = request.data.get('kind')
+    if kind not in MatchEvent.KINDS:
+        return Response({'detail': 'invalid kind'}, status=400)
+    event = apply_event(match, kind, int(request.data.get('minute', 0)), request.data.get('team'))
+    return Response({'id': event.id, 'text': event.text, 'briefing': event.briefing})
+
+
+@api_view(['GET'])
+def live_overview(request, league_id):
+    league = League.objects.get(pk=league_id)
+    live_matches = Match.objects.filter(league=league, status='live').select_related('home', 'away')
+    recent = MatchEvent.objects.filter(match__league=league).select_related('match').order_by('-id')[:1]
+    snaps = list(ProbSnapshot.objects.filter(league=league).select_related('event')[:60])
+    names = {t.id: t.name for t in Team.objects.filter(league=league)}
+    if snaps:
+        last = snaps[-1].data
+        top_ids = sorted(last, key=lambda t: -last[t]['title'])[:5]
+    else:
+        top_ids = []
+    timeline = [{'minute': s.minute, 'label': s.event.text if s.event else '',
+                 'title': {names[int(t)]: s.data[str(t)]['title'] if str(t) in s.data else s.data[t]['title']
+                           for t in top_ids}} for s in snaps]
+    return Response({
+        'matches': [{'id': m.id, 'home': m.home.name, 'away': m.away.name, 'home_goals': m.home_goals,
+                     'away_goals': m.away_goals, 'minute': m.minute} for m in live_matches],
+        'briefing': recent[0].briefing if recent else '',
+        'events': [{'minute': e.minute, 'kind': e.kind, 'text': e.text}
+                   for e in MatchEvent.objects.filter(match__league=league).order_by('-id')[:15]],
+        'timeline': timeline,
+    })

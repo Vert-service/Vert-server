@@ -9,6 +9,8 @@ class AppUser(models.Model):
     nickname = models.CharField(max_length=30)
     favorite_team = models.ForeignKey(Team, null=True, blank=True, on_delete=models.SET_NULL)
     points = models.IntegerField(default=1000)  # 가상 포인트 (현금 가치 없음)
+    plan = models.CharField(max_length=10, default='free')  # free / pro
+    api_key = models.CharField(max_length=40, blank=True, db_index=True)
     created = models.DateTimeField(auto_now_add=True)
 
 

@@ -33,11 +33,15 @@ def league_list(request):
     ])
 
 
-def _run(league, overrides, modifier_keys, n, seed=None):
+def _run(league, overrides, modifier_keys, n, seed=None, team_params=None):
     teams = list(Team.objects.filter(league=league).values(
         'id', 'name', 'short_name', 'points', 'goal_diff', 'goals_for', 'attack', 'defense'))
     fixtures_qs = Match.objects.filter(league=league, played=False)
     fixtures = [{'id': m.id, 'home': m.home_id, 'away': m.away_id} for m in fixtures_qs]
+    for t in teams:
+        if team_params and t['id'] in team_params:
+            t['attack'] = team_params[t['id']].get('attack', t['attack'])
+            t['defense'] = team_params[t['id']].get('defense', t['defense'])
     live = {m.id: (m.home_goals or 0, m.away_goals or 0, max(0.0, (90 - m.minute) / 90), m.home_mult, m.away_mult)
             for m in fixtures_qs if m.status == 'live'}
     mods = {}

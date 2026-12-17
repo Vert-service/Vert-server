@@ -28,3 +28,30 @@ class Prediction(models.Model):
 
     class Meta:
         unique_together = ('user', 'league', 'team', 'kind')
+
+
+class AlertRule(models.Model):
+    KINDS = ('title_over', 'upset_kickoff')
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name='rules')
+    kind = models.CharField(max_length=20)
+    team = models.ForeignKey(Team, null=True, blank=True, on_delete=models.CASCADE)
+    league = models.ForeignKey(League, on_delete=models.CASCADE)
+    threshold = models.FloatField()
+    last_fired_key = models.CharField(max_length=60, blank=True)  # 중복 발송 방지
+
+
+class Notification(models.Model):
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name='notifications')
+    title = models.CharField(max_length=100)
+    body = models.CharField(max_length=300)
+    read = models.BooleanField(default=False)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-id']
+
+
+class DeviceToken(models.Model):
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE)
+    token = models.CharField(max_length=255, unique=True)
+    platform = models.CharField(max_length=10, default='')

@@ -6,8 +6,8 @@ from rest_framework.response import Response
 from matches.models import League, Team
 from matches.views import _run
 
-from .models import AppUser, Prediction
-from .services import get_user, user_json, user_stats
+from .models import AlertRule, AppUser, DeviceToken, Notification, Prediction
+from .services import check_alerts, get_user, user_json, user_stats
 
 
 @api_view(['GET', 'PATCH'])
@@ -97,3 +97,42 @@ def leaderboard(request):
             rows.append({'nickname': u.nickname, 'points': u.points, **s})
     rows.sort(key=lambda r: (-r['hit_rate'], -r['points']))
     return Response(rows[:50])
+
+
+@api_view(['GET', 'POST', 'DELETE'])
+def alert_rules(request):
+    user = get_user(request)
+    if request.method == 'POST':
+        d = request.data
+        if d.get('kind') not in ('title_over', 'upset_kickoff'):
+            return Response({'detail': 'invalid kind'}, status=400)
+        league = League.objects.get(pk=d['league'])
+        AlertRule.objects.create(user=user, league=league, kind=d['kind'], team_id=d.get('team'),
+                                 threshold=float(d['threshold']))
+    if request.method == 'DELETE':
+        AlertRule.objects.filter(user=user, pk=request.query_params.get('id')).delete()
+    return Response([{'id': r.id, 'kind': r.kind, 'team': r.team.name if r.team else None,
+                      'threshold': r.threshold} for r in user.rules.select_related('team')])
+
+
+@api_view(['GET', 'POST'])
+def notifications(request):
+    user = get_user(request)
+    if request.method == 'POST':
+        user.notifications.update(read=True)
+    return Response([{'id': n.id, 'title': n.title, 'body': n.body, 'read': n.read,
+                      'created': n.created.isoformat()} for n in user.notifications.all()[:50]])
+
+
+@api_view(['POST'])
+def alerts_check(request):
+    created = check_alerts(get_user(request))
+    return Response({'created': len(created)})
+
+
+@api_view(['POST'])
+def register_device(request):
+    user = get_user(request)
+    DeviceToken.objects.update_or_create(token=request.data['token'],
+                                         defaults={'user': user, 'platform': request.data.get('platform', '')})
+    return Response({'ok': True})

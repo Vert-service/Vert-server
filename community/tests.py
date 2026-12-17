@@ -39,3 +39,10 @@ class CommunityTests(TestCase):
         self.assertTrue(c['headline'])
         o = self.client.get(f'/api/leagues/{self.lg.id}/overconfidence/').json()
         self.assertTrue(all(row['index'] > 0 for row in o))
+
+    def test_alert_title_over(self):
+        self.client.patch('/api/me/', {'favorite_team_id': self.ars.id}, content_type='application/json', headers=H)
+        self.post('/api/alerts/rules/', {'kind': 'title_over', 'league': self.lg.id, 'team': self.ars.id, 'threshold': 1})
+        self.assertEqual(self.post('/api/alerts/check/', {}).json()['created'], 1)
+        self.assertEqual(self.post('/api/alerts/check/', {}).json()['created'], 0)  # 중복 방지
+        self.assertEqual(len(self.client.get('/api/notifications/', headers=H).json()), 1)

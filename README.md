@@ -9,3 +9,5 @@ cp .env.example .env          # DB 기본값은 MySQL (테스트용으로만 DB_
 .venv/bin/python manage.py seed_demo
 .venv/bin/python manage.py runserver 0.0.0.0:8000
 ```
+
+주요 API: `/api/leagues/`, `/api/leagues/<id>/{standings,fixtures,probabilities,simulate,scenarios,key-matches}/`

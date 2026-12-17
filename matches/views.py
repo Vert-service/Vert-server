@@ -1,11 +1,23 @@
 from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from . import engine
 from .models import League, Match, Team, TeamModifier
 
 MAX_SIMS = 20000
+
+
+def _int(value, name):
+    """정수 변환. bool/실수/문자열 등 정수가 아니면 400."""
+    if isinstance(value, bool):
+        raise ValidationError({name: '정수여야 합니다'})
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValidationError({name: '정수여야 합니다'})
 
 
 @api_view(['GET'])
@@ -51,12 +63,14 @@ def standings(request, league_id):
 @api_view(['GET'])
 def fixtures(request, league_id):
     """남은 경기. 상대 전력으로 계산한 난이도(1~5)와 결정적 경기 TOP3 포함."""
-    league = League.objects.get(pk=league_id)
+    league = get_object_or_404(League, pk=league_id)
     team_id = request.query_params.get('team')
     qs = Match.objects.filter(league=league, played=False).select_related('home', 'away')
     if team_id:
-        qs = qs.filter(Q(home_id=team_id) | Q(away_id=team_id))
-    limit = int(request.query_params.get('limit', 30))
+        qs = qs.filter(Q(home_id=_int(team_id, 'team')) | Q(away_id=_int(team_id, 'team')))
+    limit = _int(request.query_params.get('limit', 30), 'limit')
+    if limit < 0:
+        raise ValidationError({'limit': '0 이상이어야 합니다'})
     data = []
     for m in qs[:limit]:
         strength = lambda t: t.attack / t.defense
@@ -72,18 +86,37 @@ def fixtures(request, league_id):
 
 @api_view(['GET'])
 def probabilities(request, league_id):
-    league = League.objects.get(pk=league_id)
+    league = get_object_or_404(League, pk=league_id)
     return Response(_run(league, {}, [], 10000))
 
 
 @api_view(['POST'])
 def simulate(request, league_id):
     """What-If: {overrides: {matchId: 'H'|'D'|'A'}, modifiers: [key], simulations: 10000}"""
-    league = League.objects.get(pk=league_id)
+    league = get_object_or_404(League, pk=league_id)
     body = request.data
-    overrides = {int(k): v for k, v in (body.get('overrides') or {}).items() if v in ('H', 'D', 'A')}
-    n = min(int(body.get('simulations', 10000)), MAX_SIMS)
-    rows = _run(league, overrides, body.get('modifiers') or [], n)
+    if not isinstance(body, dict):
+        raise ValidationError('JSON 객체여야 합니다')
+    raw_overrides = body.get('overrides')
+    if raw_overrides is None:
+        raw_overrides = {}
+    if not isinstance(raw_overrides, dict):
+        raise ValidationError({'overrides': '객체여야 합니다'})
+    overrides = {}
+    for k, v in raw_overrides.items():
+        if v not in ('H', 'D', 'A'):
+            raise ValidationError({'overrides': f'{k}: H/D/A 중 하나여야 합니다'})
+        overrides[_int(k, 'overrides')] = v
+    modifiers = body.get('modifiers')
+    if modifiers is None:
+        modifiers = []
+    if not isinstance(modifiers, list) or not all(isinstance(m, str) for m in modifiers):
+        raise ValidationError({'modifiers': '문자열 배열이어야 합니다'})
+    n = _int(body.get('simulations', 10000), 'simulations')
+    if n < 1:
+        raise ValidationError({'simulations': '1 이상이어야 합니다'})
+    n = min(n, MAX_SIMS)
+    rows = _run(league, overrides, modifiers, n)
     return Response({'simulations': n, 'teams': rows})
 
 
@@ -98,8 +131,11 @@ def scenarios(request, league_id):
 @api_view(['GET'])
 def key_matches(request, league_id):
     """Path to Glory: 특정 팀의 가장 결정적인 3경기 (승패에 따른 우승확률 변동폭 기준)."""
-    league = League.objects.get(pk=league_id)
-    team_id = int(request.query_params['team'])
+    league = get_object_or_404(League, pk=league_id)
+    if 'team' not in request.query_params:
+        raise ValidationError({'team': '필수 항목입니다'})
+    team_id = _int(request.query_params['team'], 'team')
+    get_object_or_404(Team, pk=team_id, league=league)
     base = {r['id']: r for r in _run(league, {}, [], 3000)}[team_id]['title']
     qs = Match.objects.filter(league=league, played=False).filter(
         Q(home_id=team_id) | Q(away_id=team_id)).select_related('home', 'away')[:8]

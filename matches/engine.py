@@ -13,6 +13,8 @@ def simulate(teams, fixtures, overrides=None, modifiers=None, n=10000, seed=None
     modifiers: {team_id: (attack_mult, defense_mult)}
     반환: {team_id: {title, top, relegation, avg_points, avg_rank}}
     """
+    if n < 1:
+        raise ValueError('n must be >= 1')
     rng = np.random.default_rng(seed)
     overrides = overrides or {}
     modifiers = modifiers or {}

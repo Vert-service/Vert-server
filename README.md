@@ -15,3 +15,4 @@ cp .env.example .env          # DB 기본값은 MySQL (테스트용으로만 DB_
 ## 추가 기능
 - 멀티 리그: `manage.py seed_leagues` (라리가/분데스리가/세리에A/K리그1)
 - 라이브: `POST /api/live/<match_id>/events/` (X-Admin-Key, kind=kickoff|goal|red|injury|fulltime) → 확률 스냅샷·AI 브리핑(규칙 기반) 생성, `GET /api/leagues/<id>/live/`
+- 예측/티어/김칫국: `X-Device-Id` 헤더 기반 익명 유저. 정산: `manage.py settle_season EPL ARS --top MCI,ARS`. 데모 유저: `seed_demo_community`

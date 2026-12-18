@@ -6,13 +6,15 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
+from django.core.cache import cache
 from django.core.mail import send_mail
 from django.db import transaction
 from django.utils import timezone
-from rest_framework.exceptions import AuthenticationFailed, Throttled, ValidationError
+from rest_framework.exceptions import APIException, AuthenticationFailed, Throttled, ValidationError
 
 from matches.models import Team
 
+from . import sms
 from .models import AuthToken, EmailVerification
 
 CODE_TTL = timedelta(minutes=10)
@@ -25,19 +27,25 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def send_code(email):
+def _issue_code(key):
+    """key(이메일 또는 전화번호)의 새 인증번호를 만들어 저장하고 반환."""
     now = timezone.now()
-    row = EmailVerification.objects.filter(email=email).first()
+    row = EmailVerification.objects.filter(email=key).first()
     if row and now - row.sent_at < RESEND_AFTER:
         raise Throttled(detail='인증번호는 1분 뒤에 다시 요청할 수 있습니다')
     in_window = row is not None and now - row.window_start < timedelta(hours=1)
     if in_window and row.sent_count >= MAX_PER_HOUR:
         raise Throttled(detail='요청이 너무 많습니다. 1시간 뒤에 다시 시도해 주세요')
     code = f'{secrets.randbelow(10 ** 6):06d}'
-    EmailVerification.objects.update_or_create(email=email, defaults={
+    EmailVerification.objects.update_or_create(email=key, defaults={
         'code_hash': make_password(code), 'expires': now + CODE_TTL, 'attempts': 0, 'sent_at': now,
         'window_start': row.window_start if in_window else now,
         'sent_count': row.sent_count + 1 if in_window else 1, 'token_digest': ''})
+    return code
+
+
+def send_code(email):
+    code = _issue_code(email)
     send_mail('[Vert] 이메일 인증번호', f'인증번호는 {code} 입니다. 10분 안에 입력해 주세요.',
               settings.DEFAULT_FROM_EMAIL, [email])
 
@@ -55,6 +63,45 @@ def verify_code(email, code):
     row.token_digest = digest(token)
     row.save(update_fields=['token_digest'])
     return token
+
+
+def phone_key(account, phone):
+    """문자 인증은 계정에 묶는다. EmailVerification 테이블의 email 칸을 키로 함께 쓴다."""
+    return f'sms:{account.pk}:{phone}'
+
+
+def send_phone_code(account, phone):
+    use_sms = sms.configured()
+    if not use_sms and not settings.DEBUG:
+        raise APIException('문자 발송 서비스가 설정되지 않았습니다')
+    if use_sms and not re.fullmatch(r'01\d{8,9}', phone):
+        raise ValidationError({'phone': '국내 휴대전화 번호만 인증할 수 있습니다'})
+    # 번호를 바꿔 가며 계속 요청하지 못하도록 계정 단위로도 제한
+    count_key = f'sms-count:{account.pk}'
+    count = cache.get(count_key, 0)
+    if count >= MAX_PER_HOUR:
+        raise Throttled(detail='요청이 너무 많습니다. 1시간 뒤에 다시 시도해 주세요')
+    key = phone_key(account, phone)
+    code = _issue_code(key)
+    cache.set(count_key, count + 1, 3600)  # 발송에 실패해도 횟수에 포함
+    if not use_sms:
+        print(f'[Vert SMS] {phone} 인증번호 {code}', flush=True)  # 개발용
+        return
+    try:
+        sms.send(phone, f'[Vert] 인증번호는 {code} 입니다. 10분 안에 입력해 주세요.')
+    except sms.SmsError:
+        EmailVerification.objects.filter(email=key).delete()  # 바로 다시 요청할 수 있게
+        raise APIException('문자를 보내지 못했습니다. 잠시 후 다시 시도해 주세요')
+
+
+def consume_token(key, token):
+    """verify_code 가 발급한 토큰이 맞으면 사용 처리."""
+    if not token:
+        return False
+    # 조회 없이 조건부 삭제 한 번으로 처리해, 동시에 들어온 요청 중 하나만 성공한다
+    deleted, _ = EmailVerification.objects.filter(
+        email=key, token_digest=digest(str(token)), expires__gte=timezone.now()).delete()
+    return deleted == 1
 
 
 def issue_token(account):

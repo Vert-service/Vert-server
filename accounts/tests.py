@@ -1,17 +1,21 @@
 import io
+import json
 import re
 import shutil
 import tempfile
+from datetime import timedelta
+from unittest import mock
 
 from django.core import mail
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from PIL import Image
 
-from accounts.models import Account
-from accounts.services import sim_team_for
+from accounts.models import Account, EmailVerification
+from accounts.services import consume_token, digest, sim_team_for
 from catalog.models import CatalogLeague, Club
 from community.models import AppUser
 
@@ -19,7 +23,7 @@ D = {'X-Device-Id': 'device-abc-12345'}
 MEDIA = tempfile.mkdtemp()
 
 
-@override_settings(MEDIA_ROOT=MEDIA)
+@override_settings(MEDIA_ROOT=MEDIA, SOLAPI_API_KEY='', SOLAPI_API_SECRET='', SOLAPI_SENDER='')
 class AuthTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -97,3 +101,73 @@ class AuthTests(TestCase):
         self.assertEqual(self.client.patch('/api/auth/me/', bad, content_type=MULTIPART_CONTENT, headers=auth).status_code, 400)
         self.assertEqual(self.post('logout', {}, headers=auth).status_code, 200)
         self.assertEqual(self.client.get('/api/auth/me/', headers=auth).status_code, 403)
+
+    def _join(self):
+        code = self._code('a@example.com')
+        token = self.post('email/verify', {'email': 'a@example.com', 'code': code}).json()['verification_token']
+        r = self.post('signup', {'email': 'a@example.com', 'verification_token': token, 'name': '홍길동',
+                                 'nickname': '길동', 'phone': '010-1111-2222', 'password': 'Vert-pass-2026!'})
+        return {**D, 'Authorization': f"Token {r.json()['token']}"}
+
+    def _code(self, email):
+        self.post('email/request', {'email': email})
+        return re.search(r'\d{6}', mail.outbox[-1].body).group()
+
+    def _patch(self, headers, body):
+        return self.client.patch('/api/auth/me/', body, content_type='application/json', headers=headers)
+
+    def test_change_email_requires_code(self):
+        headers = self._join()
+        body = {'email': 'b@example.com', 'nickname': '새이름'}
+        self.assertEqual(self._patch(headers, body).status_code, 400)
+        self.assertEqual(Account.objects.get().app_user.nickname, '길동')  # 실패하면 아무것도 바꾸지 않음
+        code = self._code('b@example.com')
+        token = self.post('email/verify', {'email': 'b@example.com', 'code': code}).json()['verification_token']
+        r = self._patch(headers, {**body, 'email_verification_token': token})
+        self.assertEqual((r.status_code, r.json()['email'], r.json()['nickname']), (200, 'b@example.com', '새이름'))
+
+    @override_settings(DEBUG=True)
+    def test_change_phone_requires_code(self):
+        headers = self._join()
+        self.assertEqual(self._patch(headers, {'phone': '010-1111-2222'}).status_code, 200)  # 같은 번호는 인증 불필요
+        self.assertEqual(self._patch(headers, {'phone': '010-3333-4444'}).status_code, 400)
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.post('phone/request', {'phone': '010-3333-4444'}, headers)
+        code = re.search(r'인증번호 (\d{6})', out.getvalue()).group(1)
+        token = self.post('phone/verify', {'phone': '01033334444', 'code': code}, headers).json()['verification_token']
+        r = self._patch(headers, {'phone': '010-3333-4444', 'phone_verification_token': token})
+        self.assertEqual(r.json()['phone'], '01033334444')
+
+    def test_phone_code_requires_login_and_sms_service(self):
+        self.assertIn(self.post('phone/request', {'phone': '010-3333-4444'}).status_code, (401, 403))
+        headers = self._join()
+        self.assertEqual(self.post('phone/request', {'phone': '010-3333-4444'}, headers).status_code, 500)
+
+    def test_verification_token_is_consumed_once(self):
+        now = timezone.now()
+        EmailVerification.objects.create(email='c@example.com', code_hash='x', sent_at=now, window_start=now,
+                                         expires=now + timedelta(minutes=10), token_digest=digest('token'))
+        self.assertFalse(consume_token('c@example.com', 'wrong'))
+        self.assertTrue(consume_token('c@example.com', 'token'))
+        self.assertFalse(consume_token('c@example.com', 'token'))
+
+    @override_settings(DEBUG=False, SOLAPI_API_KEY='key', SOLAPI_API_SECRET='secret', SOLAPI_SENDER='0200000000')
+    def test_production_phone_code_is_sent_by_sms(self):
+        headers = self._join()
+        response = io.BytesIO(b'{"failedMessageList": []}')
+        with mock.patch('urllib.request.urlopen', return_value=response) as send:
+            self.assertEqual(self.post('phone/request', {'phone': '010-3333-4444'}, headers).status_code, 200)
+        request = send.call_args.args[0]
+        self.assertRegex(request.get_header('Authorization'), r'^HMAC-SHA256 apiKey=key, date=.+, salt=.+, signature=[0-9a-f]{64}$')
+        message = json.loads(request.data)['messages'][0]
+        self.assertEqual((message['to'], message['from']), ('01033334444', '0200000000'))
+        code = re.search(r'\d{6}', message['text']).group()
+        r = self.post('phone/verify', {'phone': '01033334444', 'code': code}, headers)
+        self.assertIn('verification_token', r.json())
+
+    @override_settings(DEBUG=False, SOLAPI_API_KEY='key', SOLAPI_API_SECRET='secret', SOLAPI_SENDER='0200000000')
+    def test_sms_failure_can_be_retried(self):
+        headers = self._join()
+        with mock.patch('urllib.request.urlopen', side_effect=OSError), self.assertLogs('accounts.sms', 'ERROR'):
+            self.assertEqual(self.post('phone/request', {'phone': '010-3333-4444'}, headers).status_code, 500)
+        self.assertFalse(EmailVerification.objects.filter(email__startswith='sms:').exists())

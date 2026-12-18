@@ -5,7 +5,7 @@ HOME_ADV = 1.25
 BASE_GOALS = 1.35
 
 
-def simulate(teams, fixtures, overrides=None, modifiers=None, n=10000, seed=None):
+def simulate(teams, fixtures, overrides=None, modifiers=None, n=10000, seed=None, live=None):
     """
     teams: [{id, points, goal_diff, goals_for, attack, defense}]
     fixtures: [{id, home, away}]  (남은 경기)
@@ -16,6 +16,7 @@ def simulate(teams, fixtures, overrides=None, modifiers=None, n=10000, seed=None
     if n < 1:
         raise ValueError('n must be >= 1')
     rng = np.random.default_rng(seed)
+    live = live or {}  # {fixture_id: (home_goals, away_goals, frac_left, home_mult, away_mult)}
     overrides = overrides or {}
     modifiers = modifiers or {}
     idx = {t['id']: i for i, t in enumerate(teams)}
@@ -31,8 +32,12 @@ def simulate(teams, fixtures, overrides=None, modifiers=None, n=10000, seed=None
         forced = overrides.get(f['id'])
         lam_h = BASE_GOALS * atk[h] * dfn[a] * HOME_ADV
         lam_a = BASE_GOALS * atk[a] * dfn[h] / HOME_ADV
-        hg = rng.poisson(lam_h, n)
-        ag = rng.poisson(lam_a, n)
+        base_h = base_a = 0
+        if f['id'] in live:
+            base_h, base_a, frac, hm, am = live[f['id']]
+            lam_h, lam_a = lam_h * frac * hm, lam_a * frac * am
+        hg = base_h + rng.poisson(lam_h, n)
+        ag = base_a + rng.poisson(lam_a, n)
         if forced:  # 지정 결과와 일치하도록 득점 조정
             if forced == 'H':
                 hg = np.where(hg <= ag, ag + 1, hg)

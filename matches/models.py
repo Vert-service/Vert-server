@@ -38,6 +38,10 @@ class Match(models.Model):
     home_goals = models.PositiveSmallIntegerField(null=True, blank=True)
     away_goals = models.PositiveSmallIntegerField(null=True, blank=True)
     played = models.BooleanField(default=False)
+    status = models.CharField(max_length=10, default='scheduled')  # scheduled/live/finished
+    minute = models.PositiveSmallIntegerField(default=0)
+    home_mult = models.FloatField(default=1.0)  # 잔여 시간 득점률 보정 (퇴장/부상 반영)
+    away_mult = models.FloatField(default=1.0)
 
     class Meta:
         ordering = ['round', 'id']
@@ -54,3 +58,29 @@ class TeamModifier(models.Model):
 
     class Meta:
         unique_together = ('league', 'key')
+
+
+class MatchEvent(models.Model):
+    KINDS = ['kickoff', 'goal', 'red', 'injury', 'fulltime']
+    match = models.ForeignKey(Match, on_delete=models.CASCADE, related_name='events')
+    minute = models.PositiveSmallIntegerField(default=0)
+    kind = models.CharField(max_length=10)
+    team = models.ForeignKey(Team, null=True, blank=True, on_delete=models.SET_NULL)
+    text = models.CharField(max_length=200, blank=True)
+    briefing = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+
+
+class ProbSnapshot(models.Model):
+    """이벤트 직후의 전 팀 확률 (라이브 그래프용)."""
+    league = models.ForeignKey(League, on_delete=models.CASCADE, related_name='snapshots')
+    event = models.OneToOneField(MatchEvent, null=True, blank=True, on_delete=models.CASCADE)
+    minute = models.PositiveSmallIntegerField(default=0)
+    data = models.JSONField()  # {team_id: {title, top, relegation}}
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']

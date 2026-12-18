@@ -11,4 +11,6 @@ urlpatterns = [
     path('leagues/<int:league_id>/simulate/', views.simulate),
     path('leagues/<int:league_id>/scenarios/', views.scenarios),
     path('leagues/<int:league_id>/key-matches/', views.key_matches),
+    path('leagues/<int:league_id>/live/', views.live_overview),
+    path('live/<int:match_id>/events/', views.live_event),
 ]

@@ -1,3 +1,5 @@
+import os
+
 from django.core.management import call_command
 from django.test import TestCase
 
@@ -68,3 +70,32 @@ class ApiTests(TestCase):
         t = self.league.teams.get(short_name='ARS')
         r = self.client.get(f'/api/leagues/{self.league.id}/key-matches/?team={t.id}').json()
         self.assertEqual(len(r['matches']), 3)
+
+
+class LiveTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command('seed_demo', verbosity=0)
+        cls.league = League.objects.get(code='EPL')
+
+    def post(self, mid, **body):
+        return self.client.post(f'/api/live/{mid}/events/', body, content_type='application/json',
+                                headers={'X-Admin-Key': os.getenv('ADMIN_API_KEY', 'dev-admin-key')})
+
+    def test_admin_key_required(self):
+        m = Match.objects.filter(league=self.league).first()
+        r = self.client.post(f'/api/live/{m.id}/events/', {'kind': 'kickoff'}, content_type='application/json')
+        self.assertEqual(r.status_code, 403)
+
+    def test_live_flow(self):
+        m = Match.objects.filter(league=self.league).first()
+        self.assertEqual(self.post(m.id, kind='kickoff').status_code, 200)
+        r = self.post(m.id, kind='goal', team=m.home_id, minute=12).json()
+        self.assertIn('득점', r['briefing'])
+        self.post(m.id, kind='red', team=m.away_id, minute=30)
+        self.post(m.id, kind='fulltime', minute=90)
+        m.refresh_from_db()
+        self.assertTrue(m.played)
+        data = self.client.get(f'/api/leagues/{self.league.id}/live/').json()
+        self.assertEqual(len(data['timeline']), 4)
+        self.assertTrue(data['briefing'])

@@ -1,0 +1,102 @@
+import math
+import random
+
+from django.db import transaction
+from rest_framework.exceptions import AuthenticationFailed
+
+from matches.models import Match
+from matches.views import _run
+
+from .models import AppUser, Notification, Prediction
+
+TIERS = [(70, '인간 옵타'), (50, '축구 도사'), (30, '평범한 팬'), (0, '축알못')]
+
+
+def get_user(request):
+    did = request.headers.get('X-Device-Id', '').strip()
+    if len(did) < 8:
+        raise AuthenticationFailed('X-Device-Id header required')
+    user, _ = AppUser.objects.get_or_create(
+        device_id=did, defaults={'nickname': f'팬#{random.randint(1000, 9999)}'})
+    return user
+
+
+def user_stats(user):
+    done = user.predictions.filter(settled=True)
+    total = done.count()
+    hits = done.filter(correct=True).count()
+    rate = round(hits / total * 100, 1) if total else None
+    tier = '미평가'
+    if total:
+        tier = next(name for th, name in TIERS if rate >= th)
+    return {'settled': total, 'hits': hits, 'hit_rate': rate, 'tier': tier}
+
+
+def user_json(user):
+    return {'id': user.id, 'nickname': user.nickname, 'points': user.points,
+            'favorite_team_id': user.favorite_team_id, **user_stats(user)}
+
+
+@transaction.atomic
+def settle(league, champion_team, top_team_ids):
+    """시즌 종료 정산. 적중 시 stake * (100 / AI확률) 배당(최대 20배), 실패 시 stake 차감."""
+    for p in Prediction.objects.select_for_update().filter(league=league, settled=False):
+        p.correct = (p.team_id == champion_team.id) if p.kind == 'champion' else p.team_id in top_team_ids
+        mult = min(20.0, 100 / max(p.ai_prob, 2.0))
+        p.payout = round(p.stake * (mult - 1)) if p.correct else -p.stake
+        p.settled = True
+        p.save()
+        p.user.points += p.payout
+        p.user.save()
+
+
+def _poisson_pmf(k, lam):
+    return math.exp(-lam) * lam ** k / math.factorial(k)
+
+
+def win_probs(m, base=1.35, adv=1.25):
+    lh = base * m.home.attack * m.away.defense * adv
+    la = base * m.away.attack * m.home.defense / adv
+    ph = pd = pa = 0.0
+    for i in range(9):
+        for j in range(9):
+            p = _poisson_pmf(i, lh) * _poisson_pmf(j, la)
+            if i > j: ph += p
+            elif i == j: pd += p
+            else: pa += p
+    return ph, pd, pa
+
+
+def upset_prob(m):
+    """약팀(전력 낮은 쪽)이 이기거나 비길 확률이 아닌, '약팀 승리' 확률(%)."""
+    ph, _, pa = win_probs(m)
+    home_strong = m.home.attack / m.home.defense >= m.away.attack / m.away.defense
+    return round((pa if home_strong else ph) * 100, 1)
+
+
+def check_alerts(user):
+    """규칙을 평가해 조건 충족 시 알림 생성 (중복 방지)."""
+    created = []
+    for rule in user.rules.select_related('league', 'team'):
+        if rule.kind == 'title_over' and rule.team:
+            probs = {r['id']: r for r in _run(rule.league, {}, [], 3000, seed=7)}
+            cur = probs[rule.team_id]['title']
+            key = 'on' if cur >= rule.threshold else ''
+            if key and rule.last_fired_key != key:
+                created.append(Notification.objects.create(
+                    user=user, title=f'{rule.team.name} 우승 확률 {rule.threshold:.0f}% 돌파',
+                    body=f'현재 우승 확률 {cur}%입니다.'))
+            if rule.last_fired_key != key:
+                rule.last_fired_key = key
+                rule.save()
+        elif rule.kind == 'upset_kickoff':
+            for m in Match.objects.filter(league=rule.league, status='live', minute__lte=5).select_related('home', 'away'):
+                key = f'm{m.id}'
+                up = upset_prob(m)
+                if up >= rule.threshold and rule.last_fired_key != key:
+                    created.append(Notification.objects.create(
+                        user=user, title='이변 경기 킥오프',
+                        body=f'{m.home.name} vs {m.away.name} · 이변 확률 {up}%'))
+                    rule.last_fired_key = key
+                    rule.save()
+    return created

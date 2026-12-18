@@ -8,6 +8,7 @@ class League(models.Model):
     champion_spots = models.PositiveSmallIntegerField(default=1)
     top_spots = models.PositiveSmallIntegerField(default=4)  # 4강(챔스권)
     relegation_spots = models.PositiveSmallIntegerField(default=3)
+    synced_at = models.DateTimeField(null=True, blank=True)  # 실데이터를 받은 시각 (없으면 데모)
 
     def __str__(self):
         return f'{self.name} {self.season}'
@@ -22,6 +23,9 @@ class Team(models.Model):
     points = models.IntegerField(default=0)
     goal_diff = models.IntegerField(default=0)
     goals_for = models.IntegerField(default=0)
+    played = models.PositiveSmallIntegerField(default=0)
+    position = models.PositiveSmallIntegerField(null=True, blank=True)  # 공식 순위
+    external_id = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
         unique_together = ('league', 'short_name')
@@ -42,6 +46,8 @@ class Match(models.Model):
     minute = models.PositiveSmallIntegerField(default=0)
     home_mult = models.FloatField(default=1.0)  # 잔여 시간 득점률 보정 (퇴장/부상 반영)
     away_mult = models.FloatField(default=1.0)
+    kickoff = models.DateTimeField(null=True, blank=True)
+    external_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
 
     class Meta:
         ordering = ['round', 'id']

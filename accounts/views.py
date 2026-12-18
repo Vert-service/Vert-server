@@ -12,7 +12,7 @@ from rest_framework.exceptions import Throttled, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
-from catalog.models import CatalogLeague, Club, Player
+from catalog.models import SPORTS, CatalogLeague, Club, Player
 
 from .models import Account, AuthToken, EmailVerification
 from .services import (account_from_request, apply_preferences, claim_app_user, consume_token, digest, issue_token,
@@ -74,6 +74,27 @@ def _preferences(data, account):
             setattr(account, field, _choice(data, key, model))
 
 
+SPORT_CODES = [code for code, _ in SPORTS]
+
+
+def _sports(data, account):
+    if 'sports' not in data:
+        return
+    # multipart 는 같은 키를 여러 번 보낸다
+    value = data.getlist('sports') if hasattr(data, 'getlist') else data.get('sports')
+    if not isinstance(value, list) or any(v not in SPORT_CODES for v in value):
+        raise ValidationError({'sports': '종목 목록이 올바르지 않습니다'})
+    account.sports = [c for c in SPORT_CODES if c in value]
+
+
+def sports_of(account):
+    """고른 종목 + 선호 리그의 종목. 아무것도 없으면 축구."""
+    chosen = set(account.sports)
+    if account.favorite_league:
+        chosen.add(account.favorite_league.sport)
+    return [c for c in SPORT_CODES if c in chosen] or ['football']
+
+
 def account_json(request, account):
     def ref(obj, **extra):
         return None if obj is None else {'id': obj.id, 'name': obj.name, **extra}
@@ -87,6 +108,7 @@ def account_json(request, account):
         'favorite_club': ref(account.favorite_club),
         'favorite_player': ref(account.favorite_player),
         'favorite_team_id': account.app_user.favorite_team_id,
+        'sports': sports_of(account),
     }
 
 
@@ -158,6 +180,7 @@ def signup(request):
             user.save()
             account = Account(email=email, name=name, phone=phone, password=make_password(password), app_user=user)
             _preferences(data, account)
+            _sports(data, account)
             account.save()
             apply_preferences(account)
             row.delete()
@@ -240,6 +263,7 @@ def _update(request, account):
         account.name = _text(data, 'name', '이름', 50)
     _change_contacts(data, account)
     _preferences(data, account)
+    _sports(data, account)
     photo = request.FILES.get('photo')
     if photo:
         if photo.size > MAX_PHOTO:
@@ -256,6 +280,7 @@ def _update(request, account):
         photo.seek(0)
         account.photo.save(f'{digest(account.email)[:16]}.{ext}', photo, save=False)
     # password 는 제외: 동시에 재설정한 비밀번호를 옛 값으로 되돌리지 않는다
+    # sports 는 요청에 있을 때만: 생략한 요청이 옛 목록을 덮어쓰지 않는다
     account.save(update_fields=['email', 'name', 'phone', 'favorite_league', 'favorite_club',
-                                'favorite_player', 'photo'])
+                                'favorite_player', 'photo', *(['sports'] if 'sports' in data else [])])
     apply_preferences(account)

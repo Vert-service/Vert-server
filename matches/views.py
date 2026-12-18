@@ -1,4 +1,4 @@
-from django.db.models import Q
+from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import ValidationError
@@ -30,7 +30,8 @@ def health(request):
 @api_view(['GET'])
 def league_list(request):
     return Response([
-        {'id': l.id, 'code': l.code, 'name': l.name, 'season': l.season}
+        {'id': l.id, 'code': l.code, 'name': l.name, 'season': l.season,
+         'synced_at': l.synced_at.isoformat() if l.synced_at else None}
         for l in League.objects.all()
     ])
 
@@ -38,7 +39,7 @@ def league_list(request):
 def _run(league, overrides, modifier_keys, n, seed=None, team_params=None):
     teams = list(Team.objects.filter(league=league).values(
         'id', 'name', 'short_name', 'points', 'goal_diff', 'goals_for', 'attack', 'defense'))
-    fixtures_qs = Match.objects.filter(league=league, played=False)
+    fixtures_qs = Match.objects.filter(league=league, played=False).exclude(status='cancelled')
     fixtures = [{'id': m.id, 'home': m.home_id, 'away': m.away_id} for m in fixtures_qs]
     for t in teams:
         if team_params and t['id'] in team_params:
@@ -60,10 +61,11 @@ def _run(league, overrides, modifier_keys, n, seed=None, team_params=None):
 
 @api_view(['GET'])
 def standings(request, league_id):
-    teams = Team.objects.filter(league_id=league_id).order_by('-points', '-goal_diff', '-goals_for')
+    teams = Team.objects.filter(league_id=league_id).order_by(
+        F('position').asc(nulls_last=True), '-points', '-goal_diff', '-goals_for')
     return Response([
         {'id': t.id, 'name': t.name, 'name_ko': team_ko(t.name), 'short_name': t.short_name, 'points': t.points,
-         'goal_diff': t.goal_diff, 'rank': i + 1}
+         'goal_diff': t.goal_diff, 'played': t.played, 'goals_for': t.goals_for, 'rank': i + 1}
         for i, t in enumerate(teams)
     ])
 
@@ -73,7 +75,7 @@ def fixtures(request, league_id):
     """남은 경기. 상대 전력으로 계산한 난이도(1~5)와 결정적 경기 TOP3 포함."""
     league = get_object_or_404(League, pk=league_id)
     team_id = request.query_params.get('team')
-    qs = Match.objects.filter(league=league, played=False).select_related('home', 'away')
+    qs = Match.objects.filter(league=league, played=False).exclude(status='cancelled').select_related('home', 'away')
     if team_id:
         qs = qs.filter(Q(home_id=_int(team_id, 'team')) | Q(away_id=_int(team_id, 'team')))
     limit = _int(request.query_params.get('limit', 30), 'limit')
@@ -98,6 +100,15 @@ def fixtures(request, league_id):
 def probabilities(request, league_id):
     league = get_object_or_404(League, pk=league_id)
     return Response(_run(league, {}, [], 10000, seed=SIM_SEED))
+
+
+def _check_sim_limits(request, overrides, modifiers):
+    """멤버쉽에 따른 시뮬레이터 제한. 누구인지 알 수 없으면 무료로 본다."""
+    from community import membership  # 순환 참조 방지
+    from community.services import find_user
+    user = find_user(request)
+    membership.require(user, 'sim_results', len(overrides), '시뮬레이터 결과 지정은')
+    membership.require(user, 'sim_scenarios', len(set(modifiers)), '시나리오는')
 
 
 @api_view(['POST'])
@@ -126,6 +137,7 @@ def simulate(request, league_id):
     if n < 1:
         raise ValidationError({'simulations': '1 이상이어야 합니다'})
     n = min(n, MAX_SIMS)
+    _check_sim_limits(request, overrides, modifiers)
     rows = _run(league, overrides, modifiers, n, seed=SIM_SEED)
     return Response({'simulations': n, 'teams': rows})
 
@@ -147,7 +159,7 @@ def key_matches(request, league_id):
     team_id = _int(request.query_params['team'], 'team')
     get_object_or_404(Team, pk=team_id, league=league)
     base = {r['id']: r for r in _run(league, {}, [], 3000)}[team_id]['title']
-    qs = Match.objects.filter(league=league, played=False).filter(
+    qs = Match.objects.filter(league=league, played=False).exclude(status='cancelled').filter(
         Q(home_id=team_id) | Q(away_id=team_id)).select_related('home', 'away')[:8]
     out = []
     for m in qs:

@@ -13,5 +13,6 @@ class Command(BaseCommand):
     def handle(self, *a, device_id, **o):
         u = AppUser.objects.get(device_id=device_id)
         u.plan, u.api_key = 'pro', u.api_key or new_api_key()
+        u.plan_expires = None
         u.save()
         self.stdout.write(f'{u.nickname} → pro, key={u.api_key}')

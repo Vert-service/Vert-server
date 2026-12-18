@@ -1,6 +1,7 @@
 from django.core.management.base import BaseCommand
 
 from matches.models import League, Match, Team
+from matches.demo import set_demo_dates
 
 LEAGUES = {
     'LALIGA': ('라리가', 3, 4, 3, ['Real Madrid', 'Barcelona', 'Atletico', 'Girona', 'Athletic', 'Real Sociedad', 'Betis', 'Villarreal', 'Valencia', 'Sevilla', 'Osasuna', 'Getafe', 'Celta', 'Mallorca', 'Rayo', 'Alaves', 'Las Palmas', 'Espanyol', 'Leganes', 'Valladolid']),
@@ -46,4 +47,5 @@ class Command(BaseCommand):
                     if r % 2 == 0:
                         h, aw = aw, h
                     Match.objects.create(league=lg, round=r, home=objs[h], away=objs[aw])
+            set_demo_dates(lg)
             self.stdout.write(f'{code}: {n} teams')

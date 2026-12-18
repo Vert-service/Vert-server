@@ -12,6 +12,7 @@ class Account(models.Model):
     favorite_league = models.ForeignKey(CatalogLeague, null=True, blank=True, on_delete=models.SET_NULL)
     favorite_club = models.ForeignKey(Club, null=True, blank=True, on_delete=models.SET_NULL)
     favorite_player = models.ForeignKey(Player, null=True, blank=True, on_delete=models.SET_NULL)
+    sports = models.JSONField(default=list, blank=True)  # 관심 종목 코드
     photo = models.ImageField(upload_to='profiles/', null=True, blank=True)
     created = models.DateTimeField(auto_now_add=True)
 

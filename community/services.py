@@ -10,6 +10,7 @@ from matches.models import Match
 from matches.names import team_ko
 from matches.views import _run
 
+from . import membership, points
 from .models import AppUser, MatchPrediction, Notification, Prediction
 
 TIERS = [(70, '인간 옵타'), (50, '축구 도사'), (30, '평범한 팬'), (0, '축알못')]
@@ -27,6 +28,15 @@ def get_user(request):
     return user
 
 
+def find_user(request):
+    """식별 정보가 있으면 그 유저, 없으면 None (새로 만들지 않는다)."""
+    account = account_from_request(request)
+    if account:
+        return account.app_user
+    did = request.headers.get('X-Device-Id', '').strip()
+    return AppUser.objects.filter(device_id=did).first() if did else None
+
+
 def user_stats(user):
     done = user.predictions.filter(settled=True)
     total = done.count()
@@ -39,7 +49,8 @@ def user_stats(user):
 
 
 def user_json(user):
-    return {'id': user.id, 'nickname': user.nickname, 'points': user.points, 'plan': user.plan,
+    return {'id': user.id, 'nickname': user.nickname, 'points': user.points, 'plan': membership.plan_of(user),
+            'badge': user.badge,
             'favorite_team_id': user.favorite_team_id, **user_stats(user)}
 
 
@@ -50,14 +61,16 @@ def new_api_key():
 @transaction.atomic
 def settle(league, champion_team, top_team_ids):
     """시즌 종료 정산. 적중 시 stake * (100 / AI확률) 배당(최대 20배), 실패 시 stake 차감."""
+    # 예측 저장과 같은 순서(유저 → 예측)로 잠가 교착을 피한다
+    pending = Prediction.objects.filter(league=league, settled=False).values('user_id')
+    list(AppUser.objects.select_for_update().filter(pk__in=pending).order_by('pk'))
     for p in Prediction.objects.select_for_update().filter(league=league, settled=False):
         p.correct = (p.team_id == champion_team.id) if p.kind == 'champion' else p.team_id in top_team_ids
         mult = min(20.0, 100 / max(p.ai_prob, 2.0))
         p.payout = round(p.stake * (mult - 1)) if p.correct else -p.stake
         p.settled = True
         p.save()
-        p.user.points += p.payout
-        p.user.save()
+        points.add(p.user, p.payout, '우승 예측 정산')
 
 
 def _poisson_pmf(k, lam):
@@ -112,11 +125,15 @@ def notify_match_result(match, title_probs):
     score = f'{team_ko(match.home.name)} {hg}-{ag} {team_ko(match.away.name)}'
     for p in MatchPrediction.objects.select_related('user').filter(match=match, correct__isnull=True):
         p.correct = p.pick == result
-        p.save(update_fields=['correct'])
+        # 동시에 처리하는 요청 중 처음 바꾼 쪽만 보상한다
+        if not MatchPrediction.objects.filter(pk=p.pk, correct__isnull=True).update(correct=p.correct):
+            continue
+        earned = points.reward(p.user, points.HIT_REWARD, '경기 예측 적중') if p.correct else 0
         if p.user.alert_predictions:
+            bonus = f' · +{earned}P' if earned else ''
             Notification.objects.create(
                 user=p.user, title='예측 적중!' if p.correct else '예측이 빗나갔어요',
-                body=f'{score} · 내 예측: {RESULT_LABEL[p.pick]}')
+                body=f'{score} · 내 예측: {RESULT_LABEL[p.pick]}{bonus}')
     for user in AppUser.objects.filter(alert_favorite=True, favorite_team_id__in=[match.home_id, match.away_id]):
         mine, other = (hg, ag) if user.favorite_team_id == match.home_id else (ag, hg)
         outcome = '승리' if mine > other else '패배' if mine < other else '무승부'
@@ -135,7 +152,9 @@ def check_alerts(user):
         notice = check_title_threshold(user, probs)
         if notice:
             created.append(notice)
-    for rule in user.rules.select_related('league', 'team'):
+    # 이용권이 끝나면 저장된 규칙은 두고, 현재 멤버쉽 한도만큼만 평가한다
+    upset_left = membership.limit(user, 'upset_alerts')
+    for rule in user.rules.select_related('league', 'team').order_by('id'):
         if rule.kind == 'title_over' and rule.team:
             probs = {r['id']: r for r in _run(rule.league, {}, [], 3000, seed=7)}
             cur = probs[rule.team_id]['title']
@@ -147,7 +166,8 @@ def check_alerts(user):
             if rule.last_fired_key != key:
                 rule.last_fired_key = key
                 rule.save()
-        elif rule.kind == 'upset_kickoff':
+        elif rule.kind == 'upset_kickoff' and upset_left > 0:
+            upset_left -= 1
             for m in Match.objects.filter(league=rule.league, status='live', minute__lte=5).select_related('home', 'away'):
                 key = f'm{m.id}'
                 up = upset_prob(m)

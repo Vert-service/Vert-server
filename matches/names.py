@@ -23,6 +23,11 @@ TEAM_KO = {
     'Hoffenheim': '호펜하임', 'Holstein Kiel': '홀슈타인 킬', 'Leipzig': '라이프치히', 'Leverkusen': '레버쿠젠',
     'Mainz': '마인츠', 'St. Pauli': '장크트파울리', 'Stuttgart': '슈투트가르트', 'Union Berlin': '우니온 베를린',
     'Werder': '베르더 브레멘', 'Wolfsburg': '볼프스부르크',
+    # 승격·강등으로 들어올 수 있는 팀
+    'Leeds': '리즈', 'Sunderland': '선덜랜드', 'Burnley': '번리', 'Coventry': '코번트리', 'Hull': '헐 시티',
+    'Elche': '엘체', 'Levante': '레반테', 'Oviedo': '오비에도', 'Santander': '라싱 산탄데르', 'La Coruna': '데포르티보',
+    'Malaga': '말라가', 'Sassuolo': '사수올로', 'Pisa': '피사', 'Cremonese': '크레모네세', 'Frosinone': '프로시노네',
+    'Hamburg': '함부르크', 'Koln': '쾰른', 'Schalke': '샬케', 'Elversberg': '엘버스베르크', 'Paderborn': '파더보른',
 }
 
 

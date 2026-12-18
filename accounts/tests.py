@@ -2,6 +2,7 @@ import io
 import re
 import shutil
 import tempfile
+from unittest import mock
 
 from django.core import mail
 from django.core.cache import cache
@@ -97,3 +98,44 @@ class AuthTests(TestCase):
         self.assertEqual(self.client.patch('/api/auth/me/', bad, content_type=MULTIPART_CONTENT, headers=auth).status_code, 400)
         self.assertEqual(self.post('logout', {}, headers=auth).status_code, 200)
         self.assertEqual(self.client.get('/api/auth/me/', headers=auth).status_code, 403)
+
+    def _join(self):
+        code = self._code('a@example.com')
+        token = self.post('email/verify', {'email': 'a@example.com', 'code': code}).json()['verification_token']
+        r = self.post('signup', {'email': 'a@example.com', 'verification_token': token, 'name': '홍길동',
+                                 'nickname': '길동', 'phone': '010-1111-2222', 'password': 'Vert-pass-2026!'})
+        return {**D, 'Authorization': f"Token {r.json()['token']}"}
+
+    def _code(self, email):
+        self.post('email/request', {'email': email})
+        return re.search(r'\d{6}', mail.outbox[-1].body).group()
+
+    def _patch(self, headers, body):
+        return self.client.patch('/api/auth/me/', body, content_type='application/json', headers=headers)
+
+    def test_change_email_requires_code(self):
+        headers = self._join()
+        body = {'email': 'b@example.com', 'nickname': '새이름'}
+        self.assertEqual(self._patch(headers, body).status_code, 400)
+        self.assertEqual(Account.objects.get().app_user.nickname, '길동')  # 실패하면 아무것도 바꾸지 않음
+        code = self._code('b@example.com')
+        token = self.post('email/verify', {'email': 'b@example.com', 'code': code}).json()['verification_token']
+        r = self._patch(headers, {**body, 'email_verification_token': token})
+        self.assertEqual((r.status_code, r.json()['email'], r.json()['nickname']), (200, 'b@example.com', '새이름'))
+
+    @override_settings(DEBUG=True)
+    def test_change_phone_requires_code(self):
+        headers = self._join()
+        self.assertEqual(self._patch(headers, {'phone': '010-1111-2222'}).status_code, 200)  # 같은 번호는 인증 불필요
+        self.assertEqual(self._patch(headers, {'phone': '010-3333-4444'}).status_code, 400)
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.post('phone/request', {'phone': '010-3333-4444'}, headers)
+        code = re.search(r'인증번호 (\d{6})', out.getvalue()).group(1)
+        token = self.post('phone/verify', {'phone': '01033334444', 'code': code}, headers).json()['verification_token']
+        r = self._patch(headers, {'phone': '010-3333-4444', 'phone_verification_token': token})
+        self.assertEqual(r.json()['phone'], '01033334444')
+
+    def test_phone_code_requires_login_and_sms_service(self):
+        self.assertIn(self.post('phone/request', {'phone': '010-3333-4444'}).status_code, (401, 403))
+        headers = self._join()
+        self.assertEqual(self.post('phone/request', {'phone': '010-3333-4444'}, headers).status_code, 500)

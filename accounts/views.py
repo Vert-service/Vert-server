@@ -15,8 +15,8 @@ from rest_framework.response import Response
 from catalog.models import CatalogLeague, Club, Player
 
 from .models import Account, AuthToken, EmailVerification
-from .services import (account_from_request, apply_preferences, claim_app_user, digest, issue_token,
-                       send_code, verify_code)
+from .services import (account_from_request, apply_preferences, claim_app_user, consume_token, digest, issue_token,
+                       phone_key, send_code, send_phone_code, verify_code)
 
 MAX_PHOTO = 5 * 1024 * 1024
 MAX_LOGIN_FAILS = 10
@@ -98,6 +98,39 @@ def email_verify(request):
 
 
 @api_view(['POST'])
+def phone_request(request):
+    account = account_from_request(request, required=True)
+    send_phone_code(account, _phone(request.data))
+    return Response({'sent': True})
+
+
+@api_view(['POST'])
+def phone_verify(request):
+    account = account_from_request(request, required=True)
+    phone = _phone(request.data)
+    code = _text(request.data, 'code', '인증번호', 6)
+    return Response({'verification_token': verify_code(phone_key(account, phone), code)})
+
+
+def _change_contacts(data, account):
+    """이메일·전화번호는 새 값으로 받은 인증번호를 확인한 경우에만 바꾼다."""
+    if 'email' in data:
+        email = _email(data)
+        if email != account.email:
+            if Account.objects.filter(email=email).exists():
+                raise ValidationError({'email': '이미 가입된 이메일입니다'})
+            if not consume_token(email, data.get('email_verification_token')):
+                raise ValidationError({'email': '새 이메일 인증을 먼저 완료해 주세요'})
+            account.email = email
+    if 'phone' in data:
+        phone = _phone(data)
+        if phone != account.phone:
+            if not consume_token(phone_key(account, phone), data.get('phone_verification_token')):
+                raise ValidationError({'phone': '새 전화번호 인증을 먼저 완료해 주세요'})
+            account.phone = phone
+
+
+@api_view(['POST'])
 def signup(request):
     data = request.data
     email = _email(data)
@@ -156,30 +189,37 @@ def logout(request):
 def me(request):
     account = account_from_request(request, required=True)
     if request.method == 'PATCH':
-        data = request.data
-        if 'nickname' in data:
-            account.app_user.nickname = _text(data, 'nickname', '닉네임', 30)
-            account.app_user.save(update_fields=['nickname'])
-        if 'name' in data:
-            account.name = _text(data, 'name', '이름', 50)
-        if 'phone' in data:
-            account.phone = _phone(data)
-        _preferences(data, account)
-        photo = request.FILES.get('photo')
-        if photo:
-            if photo.size > MAX_PHOTO:
-                raise ValidationError({'photo': '5MB 이하의 이미지만 올릴 수 있습니다'})
-            try:
-                image = serializers.ImageField().to_internal_value(photo)
-            except (serializers.ValidationError, DjangoValidationError):
-                raise ValidationError({'photo': '이미지 파일이 아닙니다'})
-            ext = {'JPEG': 'jpg', 'PNG': 'png', 'WEBP': 'webp'}.get(image.image.format)
-            if not ext:
-                raise ValidationError({'photo': 'JPG, PNG, WEBP 만 지원합니다'})
-            if account.photo:
-                account.photo.delete(save=False)
-            photo.seek(0)
-            account.photo.save(f'{digest(account.email)[:16]}.{ext}', photo, save=False)
-        account.save()
-        apply_preferences(account)
+        try:
+            with transaction.atomic():
+                _update(request, account)
+        except IntegrityError:
+            raise ValidationError({'email': '이미 가입된 이메일입니다'})
     return Response(account_json(request, account))
+
+
+def _update(request, account):
+    data = request.data
+    if 'nickname' in data:
+        account.app_user.nickname = _text(data, 'nickname', '닉네임', 30)
+        account.app_user.save(update_fields=['nickname'])
+    if 'name' in data:
+        account.name = _text(data, 'name', '이름', 50)
+    _change_contacts(data, account)
+    _preferences(data, account)
+    photo = request.FILES.get('photo')
+    if photo:
+        if photo.size > MAX_PHOTO:
+            raise ValidationError({'photo': '5MB 이하의 이미지만 올릴 수 있습니다'})
+        try:
+            image = serializers.ImageField().to_internal_value(photo)
+        except (serializers.ValidationError, DjangoValidationError):
+            raise ValidationError({'photo': '이미지 파일이 아닙니다'})
+        ext = {'JPEG': 'jpg', 'PNG': 'png', 'WEBP': 'webp'}.get(image.image.format)
+        if not ext:
+            raise ValidationError({'photo': 'JPG, PNG, WEBP 만 지원합니다'})
+        if account.photo:
+            account.photo.delete(save=False)
+        photo.seek(0)
+        account.photo.save(f'{digest(account.email)[:16]}.{ext}', photo, save=False)
+    account.save()
+    apply_preferences(account)

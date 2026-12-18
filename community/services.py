@@ -5,6 +5,7 @@ import secrets
 from django.db import transaction
 from rest_framework.exceptions import AuthenticationFailed
 
+from accounts.services import account_from_request
 from matches.models import Match
 from matches.views import _run
 
@@ -14,6 +15,9 @@ TIERS = [(70, '인간 옵타'), (50, '축구 도사'), (30, '평범한 팬'), (0
 
 
 def get_user(request):
+    account = account_from_request(request)
+    if account:
+        return account.app_user
     did = request.headers.get('X-Device-Id', '').strip()
     if len(did) < 8:
         raise AuthenticationFailed('X-Device-Id header required')

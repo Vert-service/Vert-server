@@ -280,6 +280,7 @@ def _update(request, account):
         photo.seek(0)
         account.photo.save(f'{digest(account.email)[:16]}.{ext}', photo, save=False)
     # password 는 제외: 동시에 재설정한 비밀번호를 옛 값으로 되돌리지 않는다
+    # sports 는 요청에 있을 때만: 생략한 요청이 옛 목록을 덮어쓰지 않는다
     account.save(update_fields=['email', 'name', 'phone', 'favorite_league', 'favorite_club',
-                                'favorite_player', 'sports', 'photo'])
+                                'favorite_player', 'photo', *(['sports'] if 'sports' in data else [])])
     apply_preferences(account)

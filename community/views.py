@@ -1,5 +1,6 @@
 from collections import defaultdict
 
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied
@@ -38,20 +39,21 @@ def predictions(request, league_id):
         if kind not in Prediction.KINDS:
             return Response({'detail': 'invalid kind'}, status=400)
         conf, stake = int(d.get('confidence', 0)), int(d.get('stake', 0))
-        previous = Prediction.objects.filter(user=user, league=league, team_id=d.get('team'), kind=kind).first()
-        budget = points.available(user) + (previous.stake if previous and not previous.settled else 0)
-        if not (1 <= conf <= 99) or stake < 10 or stake > budget:
-            return Response({'detail': '신뢰도(1~99) 또는 포인트가 올바르지 않습니다'}, status=400)
         team = Team.objects.get(pk=d['team'], league=league)
-        if not previous:
-            membership.require(user, 'champion_picks', user.predictions.filter(settled=False).count() + 1,
-                               '진행 중인 우승 예측은')
-        probs = {r['id']: r for r in _run(league, {}, [], 3000, seed=7)}
+        probs = {r['id']: r for r in _run(league, {}, [], 3000, seed=7)}  # 느려서 잠금 밖에서 계산
         ai = probs[team.id]['title'] if kind == 'champion' else probs[team.id]['top']
-        Prediction.objects.update_or_create(
-            user=user, league=league, team=team, kind=kind,
-            defaults={'confidence': conf, 'stake': stake, 'ai_prob': ai},
-            create_defaults={'confidence': conf, 'stake': stake, 'ai_prob': ai})
+        with transaction.atomic():
+            user = points.lock(user)
+            previous = Prediction.objects.filter(user=user, league=league, team=team, kind=kind).first()
+            budget = points.available(user) + (previous.stake if previous and not previous.settled else 0)
+            if not (1 <= conf <= 99) or stake < 10 or stake > budget:
+                return Response({'detail': '신뢰도(1~99) 또는 포인트가 올바르지 않습니다'}, status=400)
+            if not previous:
+                membership.require(user, 'champion_picks', user.predictions.filter(settled=False).count() + 1,
+                                   '진행 중인 우승 예측은')
+            Prediction.objects.update_or_create(
+                user=user, league=league, team=team, kind=kind,
+                defaults={'confidence': conf, 'stake': stake, 'ai_prob': ai})
     qs = Prediction.objects.filter(user=user, league=league).select_related('team')
     return Response([{'id': p.id, 'team': p.team.name, 'team_ko': team_ko(p.team.name), 'team_id': p.team_id, 'kind': p.kind,
                       'confidence': p.confidence, 'stake': p.stake, 'ai_prob': p.ai_prob,
@@ -115,11 +117,13 @@ def alert_rules(request):
         if d.get('kind') not in ('title_over', 'upset_kickoff'):
             return Response({'detail': 'invalid kind'}, status=400)
         league = League.objects.get(pk=d['league'])
-        if d['kind'] == 'upset_kickoff':
-            membership.require(user, 'upset_alerts', user.rules.filter(kind='upset_kickoff').count() + 1,
-                               '이변 경기 알림은')
-        AlertRule.objects.create(user=user, league=league, kind=d['kind'], team_id=d.get('team'),
-                                 threshold=float(d['threshold']))
+        with transaction.atomic():
+            user = points.lock(user)
+            if d['kind'] == 'upset_kickoff':
+                membership.require(user, 'upset_alerts', user.rules.filter(kind='upset_kickoff').count() + 1,
+                                   '이변 경기 알림은')
+            AlertRule.objects.create(user=user, league=league, kind=d['kind'], team_id=d.get('team'),
+                                     threshold=float(d['threshold']))
     if request.method == 'DELETE':
         AlertRule.objects.filter(user=user, pk=request.query_params.get('id')).delete()
     return Response([{'id': r.id, 'kind': r.kind, 'team': r.team.name if r.team else None,
@@ -192,11 +196,13 @@ def match_predictions(request, league_id):
             return Response({'detail': '시작 전 경기만 예측할 수 있습니다'}, status=400)
         if not match.kickoff or match.kickoff > until:
             return Response({'detail': '모레 경기까지만 예측할 수 있습니다'}, status=400)
-        if not MatchPrediction.objects.filter(user=user, match=match).exists():
-            day = now.astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
-            membership.require(user, 'match_picks_per_day',
-                               user.match_predictions.filter(created__gte=day).count() + 1, '하루 경기 예측은')
-        MatchPrediction.objects.update_or_create(user=user, match=match, defaults={'pick': pick})
+        with transaction.atomic():
+            user = points.lock(user)
+            if not MatchPrediction.objects.filter(user=user, match=match).exists():
+                day = now.astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
+                membership.require(user, 'match_picks_per_day',
+                                   user.match_predictions.filter(created__gte=day).count() + 1, '하루 경기 예측은')
+            MatchPrediction.objects.update_or_create(user=user, match=match, defaults={'pick': pick})
     picks = {p.match_id: p for p in MatchPrediction.objects.filter(user=user, match__league=league)}
     qs = Match.objects.filter(league=league, played=False, status='scheduled', kickoff__gt=now,
                               kickoff__lte=until).select_related('home', 'away').order_by('kickoff', 'id')

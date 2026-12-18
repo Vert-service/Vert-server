@@ -47,5 +47,5 @@ class Command(BaseCommand):
                     if r % 2 == 0:
                         h, aw = aw, h
                     Match.objects.create(league=lg, round=r, home=objs[h], away=objs[aw])
+            set_demo_dates(lg)
             self.stdout.write(f'{code}: {n} teams')
-        set_demo_dates()

@@ -8,7 +8,8 @@ import certifi
 
 BASE = 'https://api.football-data.org/v4/competitions'
 CODES = {'EPL': 'PL', 'LALIGA': 'PD', 'BUNDES': 'BL1', 'SERIEA': 'SA'}  # K리그는 제공하지 않음
-STATUS = {'FINISHED': 'finished', 'AWARDED': 'finished', 'IN_PLAY': 'live', 'PAUSED': 'live'}
+STATUS = {'FINISHED': 'finished', 'AWARDED': 'finished', 'IN_PLAY': 'live', 'PAUSED': 'live',
+          'CANCELLED': 'cancelled'}
 
 
 def _get(path, key):
@@ -31,7 +32,7 @@ def fetch(league_code, key):
     } for r in total['table']]
     matches = []
     for m in _get(f'{code}/matches', key)['matches']:
-        if m['status'] in ('CANCELLED',) or not m['homeTeam'].get('id') or not m['awayTeam'].get('id'):
+        if not m['homeTeam'].get('id') or not m['awayTeam'].get('id'):
             continue
         score = m['score']['fullTime']
         matches.append({

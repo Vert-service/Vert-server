@@ -49,4 +49,4 @@ class Command(BaseCommand):
         TeamModifier.objects.create(league=league, key='tot_star_leave', team=by['TOT'],
                                     label='토트넘 에이스 이적', attack_mult=0.88, defense_mult=1.0)
         self.stdout.write(self.style.SUCCESS(f'seeded: {len(teams)} teams, {Match.objects.count()} fixtures'))
-        set_demo_dates()
+        set_demo_dates(league)

@@ -30,6 +30,12 @@ def canonical_name(full_name, short_name):
     return max(found)[1] if found else short_name[:60]
 
 
+def _playing_minute(kickoff):
+    """분 단위 정보가 없어 킥오프부터 지난 시간으로 추정. 하프타임 15분은 빼고 그동안은 45분."""
+    elapsed = int((timezone.now() - kickoff).total_seconds() // 60)
+    return max(0, elapsed) if elapsed <= 45 else max(45, min(90, elapsed - 15))
+
+
 def _strength(teams):
     """경기당 득점·실점을 리그 평균과 비교. 시즌 초반에는 평균 쪽으로 당긴다."""
     games = sum(t['played'] for t in teams) or 1
@@ -81,14 +87,16 @@ def apply(league, data):
     for row in data['matches']:
         if row['home'] not in teams or row['away'] not in teams:
             continue
+        if row['status'] == 'cancelled' and row['id'] not in matches:
+            continue  # 처음부터 취소된 경기는 만들지 않는다
         match = matches.get(row['id']) or Match(league=league, external_id=row['id'])
         newly = row['status'] == 'finished' and match.status != 'finished' and match.pk is not None
         match.round, match.kickoff, match.status = row['round'], row['kickoff'], row['status']
         match.home, match.away = teams[row['home']], teams[row['away']]
         match.home_goals, match.away_goals = row['home_goals'], row['away_goals']
         match.played = row['status'] == 'finished'
-        if match.status == 'live':  # 분 단위 정보가 없어 킥오프부터 지난 시간으로 추정
-            match.minute = max(0, min(90, int((timezone.now() - match.kickoff).total_seconds() // 60)))
+        if match.status == 'live':
+            match.minute = _playing_minute(match.kickoff)
         else:
             match.minute = 90 if match.played else 0
         match.save()

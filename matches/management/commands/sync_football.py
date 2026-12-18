@@ -1,8 +1,8 @@
 import time
-import urllib.error
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 
 from community.services import notify_match_result
 from matches import sync
@@ -30,12 +30,16 @@ class Command(BaseCommand):
     def _sync(self, key):
         for league in League.objects.filter(code__in=football_data.CODES):
             try:
-                finished = sync.apply(league, football_data.fetch(league.code, key))
-            except (urllib.error.URLError, OSError, ValueError, KeyError, StopIteration) as e:
-                self.stderr.write(f'{league.code}: 가져오기 실패 ({e})')
+                data = football_data.fetch(league.code, key)
+                # 정산이 실패하면 경기 상태도 되돌려, 다음 실행에서 다시 처리한다
+                with transaction.atomic():
+                    finished = sync.apply(league, data)
+                    if finished:
+                        probs = {r['id']: r['title'] for r in _run(league, {}, [], 3000, seed=7)}
+                        for match in finished:
+                            notify_match_result(match, probs)
+            except Exception as e:  # 한 리그의 실패가 반복 실행을 멈추지 않게 한다
+                league.refresh_from_db()
+                self.stderr.write(f'{league.code}: 반영 실패 ({e!r})')
                 continue
-            if finished:
-                probs = {r['id']: r['title'] for r in _run(league, {}, [], 3000, seed=7)}
-                for match in finished:
-                    notify_match_result(match, probs)
             self.stdout.write(f'{league.code}: 반영 완료, 새 결과 {len(finished)}경기')

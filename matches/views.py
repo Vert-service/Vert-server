@@ -39,7 +39,7 @@ def league_list(request):
 def _run(league, overrides, modifier_keys, n, seed=None, team_params=None):
     teams = list(Team.objects.filter(league=league).values(
         'id', 'name', 'short_name', 'points', 'goal_diff', 'goals_for', 'attack', 'defense'))
-    fixtures_qs = Match.objects.filter(league=league, played=False)
+    fixtures_qs = Match.objects.filter(league=league, played=False).exclude(status='cancelled')
     fixtures = [{'id': m.id, 'home': m.home_id, 'away': m.away_id} for m in fixtures_qs]
     for t in teams:
         if team_params and t['id'] in team_params:
@@ -75,7 +75,7 @@ def fixtures(request, league_id):
     """남은 경기. 상대 전력으로 계산한 난이도(1~5)와 결정적 경기 TOP3 포함."""
     league = get_object_or_404(League, pk=league_id)
     team_id = request.query_params.get('team')
-    qs = Match.objects.filter(league=league, played=False).select_related('home', 'away')
+    qs = Match.objects.filter(league=league, played=False).exclude(status='cancelled').select_related('home', 'away')
     if team_id:
         qs = qs.filter(Q(home_id=_int(team_id, 'team')) | Q(away_id=_int(team_id, 'team')))
     limit = _int(request.query_params.get('limit', 30), 'limit')
@@ -159,7 +159,7 @@ def key_matches(request, league_id):
     team_id = _int(request.query_params['team'], 'team')
     get_object_or_404(Team, pk=team_id, league=league)
     base = {r['id']: r for r in _run(league, {}, [], 3000)}[team_id]['title']
-    qs = Match.objects.filter(league=league, played=False).filter(
+    qs = Match.objects.filter(league=league, played=False).exclude(status='cancelled').filter(
         Q(home_id=team_id) | Q(away_id=team_id)).select_related('home', 'away')[:8]
     out = []
     for m in qs:

@@ -23,6 +23,11 @@ SHOP = {
 }
 
 
+def lock(user):
+    """트랜잭션 안에서 유저 행을 잠근다. 사용량 확인과 기록은 이 잠금을 잡고 한다."""
+    return AppUser.objects.select_for_update().get(pk=user.pk)
+
+
 def add(user, amount, reason):
     AppUser.objects.filter(pk=user.pk).update(points=F('points') + amount)
     user.refresh_from_db(fields=['points'])
@@ -63,7 +68,7 @@ def check_in(user):
 
 @transaction.atomic
 def redeem(user, key):
-    item = SHOP.get(key)
+    item = SHOP.get(key) if isinstance(key, str) else None
     if not item:
         raise ValidationError({'detail': '없는 상품이에요'})
     user = AppUser.objects.select_for_update().get(pk=user.pk)
@@ -87,5 +92,10 @@ def redeem(user, key):
     else:
         start = user.plan_expires if membership.plan_of(user) == item['plan'] else timezone.now()
         user.plan, user.plan_expires = item['plan'], start + timedelta(days=item['days'])
-        user.save(update_fields=['plan', 'plan_expires'])
+        fields = ['plan', 'plan_expires']
+        if user.plan == membership.PRO and not user.api_key:
+            from .services import new_api_key  # 순환 참조 방지
+            user.api_key = new_api_key()
+            fields.append('api_key')
+        user.save(update_fields=fields)
     return user

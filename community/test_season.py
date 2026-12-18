@@ -1,4 +1,5 @@
 from datetime import timedelta
+from io import StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
@@ -83,6 +84,45 @@ class SeasonTests(TestCase):
         r = self.client.post(self.url('simulate/'), {'overrides': {str(i): 'H' for i in ids}, 'simulations': 100},
                              content_type=JSON, headers=H)
         self.assertEqual(r.status_code, 403)
+
+    def test_bad_item_and_pro_pass_issues_key(self):
+        bad = self.client.post('/api/points/redeem/', {'item': ['plus_1d']}, content_type=JSON, headers=H)
+        self.assertEqual(bad.status_code, 400)
+        self.client.post('/api/points/redeem/', {'item': 'pro_1d'}, content_type=JSON, headers=H)
+        self.assertTrue(self.client.get('/api/membership/', headers=H).json()['api_key'])
+
+    def test_expired_pass_stops_upset_alerts(self):
+        user = self.me()
+        user.rules.create(league=self.lg, kind='upset_kickoff', threshold=0)
+        Match.objects.filter(pk=Match.objects.filter(league=self.lg).first().pk).update(status='live', minute=1)
+        self.assertEqual(self.client.post('/api/alerts/check/', headers=H).json()['created'], 0)
+        AppUser.objects.filter(pk=user.pk).update(plan='plus')
+        self.assertEqual(self.client.post('/api/alerts/check/', headers=H).json()['created'], 1)
+
+    def test_cancelled_match_kept_but_not_played(self):
+        sync.apply(self.lg, feed())
+        match = Match.objects.get(league=self.lg)
+        self.assertEqual(self.pick(match.id).status_code, 200)
+        sync.apply(League.objects.get(pk=self.lg.pk), feed('cancelled'))
+        self.assertEqual(self.pick(match.id).status_code, 400)
+        self.assertEqual(self.client.get(self.url('fixtures/')).json(), [])
+        self.assertTrue(MatchPrediction.objects.filter(match=match).exists())
+
+    def test_halftime_is_not_playing_time(self):
+        for elapsed, minute in ((10, 10), (55, 45), (70, 55), (130, 90)):
+            self.assertEqual(sync._playing_minute(timezone.now() - timedelta(minutes=elapsed, seconds=1)), minute)
+
+    def test_failed_settlement_is_retried(self):
+        sync.apply(self.lg, feed())
+        self.pick(Match.objects.get(league=self.lg).id)
+        with self.settings(FOOTBALL_DATA_API_KEY='k'), \
+                patch('matches.providers.football_data.fetch', return_value=feed('finished', (2, 0))):
+            League.objects.exclude(pk=self.lg.pk).delete()
+            with patch('matches.management.commands.sync_football.notify_match_result', side_effect=RuntimeError):
+                call_command('sync_football', stdout=StringIO(), stderr=StringIO())
+            self.assertEqual(Match.objects.get(league=self.lg).status, 'scheduled')
+            call_command('sync_football', stdout=StringIO())
+        self.assertTrue(MatchPrediction.objects.get().correct)
 
     def test_ranking_changes_at_noon(self):
         user = self.me()

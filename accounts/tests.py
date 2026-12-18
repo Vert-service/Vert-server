@@ -1,0 +1,99 @@
+import io
+import re
+import shutil
+import tempfile
+
+from django.core import mail
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.test import TestCase, override_settings
+from PIL import Image
+
+from accounts.models import Account
+from accounts.services import sim_team_for
+from catalog.models import CatalogLeague, Club
+from community.models import AppUser
+
+D = {'X-Device-Id': 'device-abc-12345'}
+MEDIA = tempfile.mkdtemp()
+
+
+@override_settings(MEDIA_ROOT=MEDIA)
+class AuthTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command('seed_demo', verbosity=0)
+        cls.league = CatalogLeague.objects.create(qid='Q9448', sport='football', name='프리미어리그', sim_code='EPL')
+        cls.club = Club.objects.create(qid='Q9617', name='아스널 FC', name_en='Arsenal F.C.')
+        cls.club.leagues.add(cls.league)
+
+    def setUp(self):
+        cache.clear()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(MEDIA, ignore_errors=True)
+        super().tearDownClass()
+
+    def post(self, path, body, headers=D):
+        return self.client.post(f'/api/auth/{path}/', body, content_type='application/json', headers=headers)
+
+    def verify(self, email='a@example.com'):
+        self.assertEqual(self.post('email/request', {'email': email}).status_code, 200)
+        code = re.search(r'\d{6}', mail.outbox[-1].body).group()
+        return self.post('email/verify', {'email': email, 'code': code}).json()['verification_token']
+
+    def signup(self, **extra):
+        body = {'email': 'a@example.com', 'name': '홍길동', 'phone': '010-1234-5678', 'nickname': '길동',
+                'password': 'Str0ng!pass99', 'verification_token': self.verify(), **extra}
+        return self.post('signup', body)
+
+    def test_signup_without_preferences_keeps_device_history(self):
+        self.client.get('/api/me/', headers=D)
+        anonymous = AppUser.objects.get(device_id=D['X-Device-Id'])
+        r = self.signup()
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(Account.objects.get().app_user_id, anonymous.id)
+        self.assertIsNone(r.json()['account']['favorite_club'])
+        # 로그인 상태에서는 계정 유저, 로그아웃(토큰 없음) 상태에서는 새 익명 유저
+        token = r.json()['token']
+        mine = self.client.get('/api/me/', headers={**D, 'Authorization': f'Token {token}'}).json()
+        self.assertEqual(mine['id'], anonymous.id)
+        self.assertNotEqual(self.client.get('/api/me/', headers=D).json()['id'], anonymous.id)
+
+    def test_favorite_club_maps_to_sim_team(self):
+        r = self.signup(favorite_league_id=self.league.id, favorite_club_id=self.club.id).json()
+        self.assertIsNotNone(r['account']['favorite_team_id'])
+        self.assertEqual(sim_team_for(self.club).short_name, 'ARS')
+
+    def test_signup_requires_verified_email(self):
+        r = self.post('signup', {'email': 'b@example.com', 'name': 'a', 'phone': '01012345678', 'nickname': 'n',
+                                 'password': 'Str0ng!pass99', 'verification_token': 'x'})
+        self.assertEqual(r.status_code, 400)
+
+    def test_wrong_code_and_resend_limit(self):
+        self.post('email/request', {'email': 'c@example.com'})
+        self.assertEqual(self.post('email/request', {'email': 'c@example.com'}).status_code, 429)
+        code = re.search(r'\d{6}', mail.outbox[-1].body).group()
+        wrong = '000000' if code != '000000' else '111111'
+        for _ in range(5):
+            self.assertEqual(self.post('email/verify', {'email': 'c@example.com', 'code': wrong}).status_code, 400)
+        self.assertEqual(self.post('email/verify', {'email': 'c@example.com', 'code': code}).status_code, 400)
+
+    def test_login_logout_and_photo(self):
+        self.signup()
+        self.assertEqual(self.post('login', {'email': 'a@example.com', 'password': 'nope-nope-1'}).status_code, 400)
+        token = self.post('login', {'email': 'a@example.com', 'password': 'Str0ng!pass99'}).json()['token']
+        auth = {'Authorization': f'Token {token}'}
+        buffer = io.BytesIO()
+        Image.new('RGB', (4, 4)).save(buffer, 'PNG')
+        from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+        body = encode_multipart(BOUNDARY, {'photo': SimpleUploadedFile('p.png', buffer.getvalue(), 'image/png')})
+        r = self.client.patch('/api/auth/me/', body, content_type=MULTIPART_CONTENT, headers=auth)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('/media/profiles/', r.json()['photo_url'])
+        bad = encode_multipart(BOUNDARY, {'photo': SimpleUploadedFile('p.png', b'not-image', 'image/png')})
+        self.assertEqual(self.client.patch('/api/auth/me/', bad, content_type=MULTIPART_CONTENT, headers=auth).status_code, 400)
+        self.assertEqual(self.post('logout', {}, headers=auth).status_code, 200)
+        self.assertEqual(self.client.get('/api/auth/me/', headers=auth).status_code, 403)

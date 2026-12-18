@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     'matches',
     'community',
     'catalog',
+    'accounts',
 ]
 
 MIDDLEWARE = [
@@ -148,10 +149,21 @@ STATIC_URL = 'static/'
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
+# 인증 메일: .env 에 SMTP 계정(EMAIL_HOST_USER)이 없으면 서버 콘솔에 출력(개발용)
+EMAIL_USER = os.getenv('EMAIL_HOST_USER', '')
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL') or EMAIL_USER or 'no-reply@vert.local'
 MAILERS = {
     'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
+        'BACKEND': 'django.core.mail.backends.smtp.EmailBackend',
+        'OPTIONS': {
+            'host': os.getenv('EMAIL_HOST', 'smtp.gmail.com'),
+            'port': int(os.getenv('EMAIL_PORT', '587')),
+            'username': EMAIL_USER,
+            'password': os.getenv('EMAIL_HOST_PASSWORD', ''),
+            'use_tls': os.getenv('EMAIL_USE_TLS', '1') == '1',
+            'timeout': 15,
+        },
+    } if EMAIL_USER else {'BACKEND': 'django.core.mail.backends.console.EmailBackend'},
 }
 
 CORS_ALLOW_ALL_ORIGINS = DEBUG
@@ -160,3 +172,6 @@ REST_FRAMEWORK = {'DEFAULT_RENDERER_CLASSES': ['rest_framework.renderers.JSONRen
 from corsheaders.defaults import default_headers  # noqa: E402
 
 CORS_ALLOW_HEADERS = (*default_headers, 'x-device-id', 'x-admin-key', 'x-api-key')
+
+MEDIA_URL = '/media/'
+MEDIA_ROOT = BASE_DIR / 'media'

@@ -1,0 +1,185 @@
+import re
+
+from django.contrib.auth.hashers import check_password, make_password
+from django.contrib.auth.password_validation import validate_password
+from django.core.cache import cache
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
+from rest_framework import serializers
+from rest_framework.decorators import api_view, parser_classes
+from rest_framework.exceptions import Throttled, ValidationError
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.response import Response
+
+from catalog.models import CatalogLeague, Club, Player
+
+from .models import Account, AuthToken, EmailVerification
+from .services import (account_from_request, apply_preferences, claim_app_user, digest, issue_token,
+                       send_code, verify_code)
+
+MAX_PHOTO = 5 * 1024 * 1024
+MAX_LOGIN_FAILS = 10
+
+
+def _text(data, key, label, max_length):
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError({key: f'{label}을(를) 입력해 주세요'})
+    if len(value.strip()) > max_length:
+        raise ValidationError({key: f'{label}이(가) 너무 깁니다'})
+    return value.strip()
+
+
+def _email(data):
+    email = _text(data, 'email', '이메일', 254).lower()
+    try:
+        validate_email(email)
+    except DjangoValidationError:
+        raise ValidationError({'email': '이메일 형식이 올바르지 않습니다'})
+    return email
+
+
+def _phone(data):
+    phone = re.sub(r'[\s-]', '', _text(data, 'phone', '전화번호', 20))
+    if not re.fullmatch(r'\+?\d{9,15}', phone):
+        raise ValidationError({'phone': '전화번호 형식이 올바르지 않습니다'})
+    return phone
+
+
+def _choice(data, key, model):
+    value = data.get(key)
+    if value in (None, ''):
+        return None
+    try:
+        return model.objects.get(pk=int(value))
+    except (model.DoesNotExist, TypeError, ValueError):
+        raise ValidationError({key: '존재하지 않는 항목입니다'})
+
+
+def _preferences(data, account):
+    for key, field, model in (('favorite_league_id', 'favorite_league', CatalogLeague),
+                              ('favorite_club_id', 'favorite_club', Club),
+                              ('favorite_player_id', 'favorite_player', Player)):
+        if key in data:
+            setattr(account, field, _choice(data, key, model))
+
+
+def account_json(request, account):
+    def ref(obj, **extra):
+        return None if obj is None else {'id': obj.id, 'name': obj.name, **extra}
+
+    league = account.favorite_league
+    return {
+        'email': account.email, 'name': account.name, 'phone': account.phone,
+        'nickname': account.app_user.nickname,
+        'photo_url': request.build_absolute_uri(account.photo.url) if account.photo else None,
+        'favorite_league': ref(league, sport=league.sport, sim_code=league.sim_code) if league else None,
+        'favorite_club': ref(account.favorite_club),
+        'favorite_player': ref(account.favorite_player),
+        'favorite_team_id': account.app_user.favorite_team_id,
+    }
+
+
+@api_view(['POST'])
+def email_request(request):
+    email = _email(request.data)
+    if Account.objects.filter(email=email).exists():
+        raise ValidationError({'email': '이미 가입된 이메일입니다'})
+    send_code(email)
+    return Response({'sent': True})
+
+
+@api_view(['POST'])
+def email_verify(request):
+    email = _email(request.data)
+    code = _text(request.data, 'code', '인증번호', 6)
+    return Response({'verification_token': verify_code(email, code)})
+
+
+@api_view(['POST'])
+def signup(request):
+    data = request.data
+    email = _email(data)
+    name = _text(data, 'name', '이름', 50)
+    nickname = _text(data, 'nickname', '닉네임', 30)
+    phone = _phone(data)
+    password = _text(data, 'password', '비밀번호', 128)
+    try:
+        validate_password(password)
+    except DjangoValidationError as e:
+        raise ValidationError({'password': ' '.join(e.messages)})
+    token = data.get('verification_token')
+    row = EmailVerification.objects.filter(email=email).first()
+    if not row or not token or row.token_digest != digest(str(token)):
+        raise ValidationError({'email': '이메일 인증을 먼저 완료해 주세요'})
+    try:
+        with transaction.atomic():
+            user = claim_app_user(request.headers.get('X-Device-Id', ''))
+            user.nickname = nickname
+            user.save()
+            account = Account(email=email, name=name, phone=phone, password=make_password(password), app_user=user)
+            _preferences(data, account)
+            account.save()
+            apply_preferences(account)
+            row.delete()
+    except IntegrityError:
+        raise ValidationError({'email': '이미 가입된 이메일입니다'})
+    return Response({'token': issue_token(account), 'account': account_json(request, account)}, status=201)
+
+
+@api_view(['POST'])
+def login(request):
+    email = _email(request.data)
+    password = _text(request.data, 'password', '비밀번호', 128)
+    key = f'login-fail:{digest(email)}'
+    fails = cache.get(key, 0)
+    if fails >= MAX_LOGIN_FAILS:
+        raise Throttled(detail='로그인 시도가 너무 많습니다. 10분 뒤에 다시 시도해 주세요')
+    account = Account.objects.select_related('app_user').filter(email=email).first()
+    if not account or not check_password(password, account.password):
+        cache.set(key, fails + 1, 600)
+        raise ValidationError({'password': '이메일 또는 비밀번호가 올바르지 않습니다'})
+    cache.delete(key)
+    return Response({'token': issue_token(account), 'account': account_json(request, account)})
+
+
+@api_view(['POST'])
+def logout(request):
+    account_from_request(request, required=True)
+    AuthToken.objects.filter(digest=digest(request.headers['Authorization'][6:])).delete()
+    return Response({'ok': True})
+
+
+@api_view(['GET', 'PATCH'])
+@parser_classes([JSONParser, MultiPartParser, FormParser])
+def me(request):
+    account = account_from_request(request, required=True)
+    if request.method == 'PATCH':
+        data = request.data
+        if 'nickname' in data:
+            account.app_user.nickname = _text(data, 'nickname', '닉네임', 30)
+            account.app_user.save(update_fields=['nickname'])
+        if 'name' in data:
+            account.name = _text(data, 'name', '이름', 50)
+        if 'phone' in data:
+            account.phone = _phone(data)
+        _preferences(data, account)
+        photo = request.FILES.get('photo')
+        if photo:
+            if photo.size > MAX_PHOTO:
+                raise ValidationError({'photo': '5MB 이하의 이미지만 올릴 수 있습니다'})
+            try:
+                image = serializers.ImageField().to_internal_value(photo)
+            except (serializers.ValidationError, DjangoValidationError):
+                raise ValidationError({'photo': '이미지 파일이 아닙니다'})
+            ext = {'JPEG': 'jpg', 'PNG': 'png', 'WEBP': 'webp'}.get(image.image.format)
+            if not ext:
+                raise ValidationError({'photo': 'JPG, PNG, WEBP 만 지원합니다'})
+            if account.photo:
+                account.photo.delete(save=False)
+            photo.seek(0)
+            account.photo.save(f'{digest(account.email)[:16]}.{ext}', photo, save=False)
+        account.save()
+        apply_preferences(account)
+    return Response(account_json(request, account))

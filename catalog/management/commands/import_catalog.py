@@ -36,13 +36,15 @@ class Command(BaseCommand):
             CatalogLeague.objects.update_or_create(qid=q, defaults=updates, create_defaults=values)
         self.stdout.write(f'{sport}: 리그 {len(items)}개')
 
-    def _fetch_clubs(self, qids, size=100):
+    def _fetch_clubs(self, qids, fetched, size=100):
+        """조회에 성공한 리그 QID 는 fetched 에 담는다."""
         failed = 0
         for i in range(0, len(qids), size):
             chunk = qids[i:i + size]
             for attempt in range(3):
                 try:
                     yield from wikidata.clubs(chunk)
+                    fetched.update(chunk)
                     break
                 except (urllib.error.URLError, TimeoutError, ValueError):
                     time.sleep(5 * (attempt + 1))
@@ -54,18 +56,28 @@ class Command(BaseCommand):
     @transaction.atomic
     def _clubs(self, sport):
         league_ids = dict(CatalogLeague.objects.filter(sport=sport).values_list('qid', 'id'))
-        items, links = {}, set()
-        for r in self._fetch_clubs(list(league_ids)):
+        items, links, fetched = {}, set(), set()
+        for r in self._fetch_clubs(list(league_ids), fetched):
             q, lq = wikidata.qid(r['c']), wikidata.qid(r['l'])
-            name = r.get('c_ko') or r.get('c_en')
-            if not q or not name or lq not in league_ids:
+            if not q or lq not in league_ids:
                 continue
-            items[q] = dict(name=name[:200], name_en=r.get('c_en', '')[:200], rank=int(r.get('sl', 0)))
             links.add((q, league_ids[lq]))
+            name = r.get('c_ko') or r.get('c_en')
+            if name:
+                items[q] = dict(name=name[:200], name_en=r.get('c_en', '')[:200], rank=int(r.get('sl', 0)))
         existing = {c.qid: c for c in Club.objects.filter(qid__in=items)}
         Club.objects.bulk_create([Club(qid=q, **v) for q, v in items.items() if q not in existing], batch_size=500)
-        ids = dict(Club.objects.filter(qid__in=items).values_list('qid', 'id'))
+        for q, club in existing.items():
+            for field, value in items[q].items():
+                setattr(club, field, value)
+        Club.objects.bulk_update(existing.values(), ['name', 'name_en', 'rank'], batch_size=500)
+        ids = dict(Club.objects.filter(qid__in={q for q, _ in links}).values_list('qid', 'id'))
         through = Club.leagues.through
-        through.objects.bulk_create([through(club_id=ids[q], catalogleague_id=lid) for q, lid in links],
+        # 조회에 성공한 리그만 정리한다 (실패한 묶음과 다른 종목의 연결은 유지)
+        stored = through.objects.filter(catalogleague_id__in=[league_ids[q] for q in fetched])
+        stale = [pk for pk, q, lid in stored.values_list('id', 'club__qid', 'catalogleague_id')
+                 if (q, lid) not in links]
+        through.objects.filter(id__in=stale).delete()
+        through.objects.bulk_create([through(club_id=ids[q], catalogleague_id=lid) for q, lid in links if q in ids],
                                     batch_size=1000, ignore_conflicts=True)
         self.stdout.write(f'{sport}: 구단 {len(items)}개')

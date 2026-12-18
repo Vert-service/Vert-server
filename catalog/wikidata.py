@@ -1,7 +1,9 @@
 """Wikidata SPARQL 조회. 개인정보를 보내지 않고 공개 데이터만 읽는다."""
+import http.client
 import json
 import re
 import ssl
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -19,8 +21,12 @@ def query(sparql, timeout=90):
     req = urllib.request.Request(ENDPOINT, data=data, headers={
         'User-Agent': USER_AGENT, 'Accept': 'application/sparql-results+json'})
     context = ssl.create_default_context(cafile=certifi.where())
-    with urllib.request.urlopen(req, timeout=timeout, context=context) as res:
-        rows = json.load(res)['results']['bindings']
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=context) as res:
+            rows = json.load(res)['results']['bindings']
+    except (http.client.HTTPException, ConnectionError) as e:
+        # 응답이 중간에 끊긴 경우도 다른 조회 실패처럼 다시 시도할 수 있게 한다
+        raise urllib.error.URLError(e) from e
     return [{k: v['value'] for k, v in row.items()} for row in rows]
 
 

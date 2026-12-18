@@ -1,8 +1,10 @@
+import os
+
 from django.core.management import call_command
 from django.test import TestCase
 
 from community.models import AppUser
-from matches.models import League, Team
+from matches.models import League, Match, Team
 
 H = {'X-Device-Id': 'test-device-0001'}
 
@@ -58,3 +60,37 @@ class CommunityTests(TestCase):
                       headers={'X-Api-Key': key})
         self.assertEqual(r.json()['simulations'], 20000)
         self.assertEqual(self.client.get(f'/api/pro/embed/{self.lg.id}/?key={key}').status_code, 200)
+
+
+class DefaultAlertTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command('seed_demo', verbosity=0)
+        cls.lg = League.objects.get(code='EPL')
+        cls.match = Match.objects.filter(league=cls.lg).first()
+
+    def test_preferences_default_and_validation(self):
+        r = self.client.get('/api/alerts/preferences/', headers=H).json()
+        self.assertEqual((r['title_threshold'], r['predicted_results'], r['favorite_results']), (50, True, True))
+        for bad in (52, 0, 100, '55', True):
+            res = self.client.patch('/api/alerts/preferences/', {'title_threshold': bad},
+                                    content_type='application/json', headers=H)
+            self.assertEqual(res.status_code, 400, bad)
+
+    def test_fulltime_creates_default_alerts(self):
+        m = self.match
+        self.client.patch('/api/me/', {'favorite_team_id': m.home_id}, content_type='application/json', headers=H)
+        self.client.patch('/api/alerts/preferences/', {'title_threshold': 5}, content_type='application/json', headers=H)
+        url = f'/api/leagues/{self.lg.id}/match-predictions/'
+        self.client.post(url, {'match': m.id, 'pick': 'H'}, content_type='application/json', headers=H)
+        admin = {'X-Admin-Key': os.getenv('ADMIN_API_KEY', 'dev-admin-key')}
+        for body in ({'kind': 'kickoff'}, {'kind': 'goal', 'team': m.home_id, 'minute': 3},
+                     {'kind': 'fulltime', 'minute': 90}):
+            self.client.post(f'/api/live/{m.id}/events/', body, content_type='application/json', headers=admin)
+        titles = [n['title'] for n in self.client.get('/api/notifications/', headers=H).json()]
+        self.assertIn('예측 적중!', titles)
+        self.assertIn(f'{m.home.name} 승리', titles)
+        self.assertEqual(sum('돌파' in x for x in titles), 1)  # Man City 는 5% 이상
+        res = self.client.post(url, {'match': m.id, 'pick': 'A'}, content_type='application/json', headers=H)
+        self.assertEqual(res.status_code, 400)
+

@@ -118,5 +118,7 @@ def sim_team_for(club):
 def apply_preferences(account):
     """선호 구단을 기존 응원팀(app_user.favorite_team)에도 반영."""
     user = account.app_user
-    user.favorite_team = sim_team_for(account.favorite_club)
-    user.save(update_fields=['favorite_team'])
+    team = sim_team_for(account.favorite_club)
+    if (team.id if team else None) != user.favorite_team_id:
+        user.favorite_team, user.title_alert_on = team, False
+        user.save(update_fields=['favorite_team', 'title_alert_on'])

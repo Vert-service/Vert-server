@@ -80,4 +80,7 @@ def apply_event(match, kind, minute, team_id=None):
     event.briefing = make_briefing(event, before, after, names)
     event.save()
     ProbSnapshot.objects.create(league=league, event=event, minute=match.minute, data=after)
+    if kind == 'fulltime':
+        from community.services import notify_match_result  # 순환 참조 방지
+        notify_match_result(match, {team: row['title'] for team, row in after.items()})
     return event

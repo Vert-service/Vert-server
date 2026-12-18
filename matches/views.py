@@ -8,6 +8,7 @@ from . import engine
 from .models import League, Match, Team, TeamModifier
 
 MAX_SIMS = 20000
+SIM_SEED = 7  # 기준 확률과 What-If 결과의 차이에 난수 오차가 섞이지 않도록 고정
 
 
 def _int(value, name):
@@ -93,7 +94,7 @@ def fixtures(request, league_id):
 @api_view(['GET'])
 def probabilities(request, league_id):
     league = get_object_or_404(League, pk=league_id)
-    return Response(_run(league, {}, [], 10000))
+    return Response(_run(league, {}, [], 10000, seed=SIM_SEED))
 
 
 @api_view(['POST'])
@@ -122,7 +123,7 @@ def simulate(request, league_id):
     if n < 1:
         raise ValidationError({'simulations': '1 이상이어야 합니다'})
     n = min(n, MAX_SIMS)
-    rows = _run(league, overrides, modifiers, n)
+    rows = _run(league, overrides, modifiers, n, seed=SIM_SEED)
     return Response({'simulations': n, 'teams': rows})
 
 

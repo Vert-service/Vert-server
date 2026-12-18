@@ -66,6 +66,28 @@ class ApiTests(TestCase):
         foreign = Team.objects.create(league=other, name='F', short_name='FFF')
         self.assertEqual(self.client.get(base + f'?team={foreign.id}').status_code, 404)
 
+    def test_simulate_without_changes_equals_baseline(self):
+        base = self.client.get(f'/api/leagues/{self.league.id}/probabilities/').json()
+        res = self.client.post(f'/api/leagues/{self.league.id}/simulate/', {},
+                               content_type='application/json').json()
+        self.assertEqual(res['teams'], base)
+
+    def test_scenario_does_not_disturb_unrelated_teams(self):
+        base = {t['id']: t for t in self.client.get(f'/api/leagues/{self.league.id}/probabilities/').json()}
+        res = self.client.post(f'/api/leagues/{self.league.id}/simulate/',
+                               {'modifiers': ['mci_key_injury']}, content_type='application/json').json()
+        new = {t['id']: t for t in res['teams']}
+        mci = self.league.teams.get(short_name='MCI')
+        involved = {mci.id}
+        for m in Match.objects.filter(league=self.league, played=False):
+            if mci.id in (m.home_id, m.away_id):
+                involved |= {m.home_id, m.away_id}
+        unrelated = set(base) - involved
+        self.assertTrue(unrelated)
+        for tid in unrelated:
+            self.assertEqual(new[tid]['avg_points'], base[tid]['avg_points'])
+        self.assertLess(new[mci.id]['avg_points'], base[mci.id]['avg_points'])
+
     def test_key_matches(self):
         t = self.league.teams.get(short_name='ARS')
         r = self.client.get(f'/api/leagues/{self.league.id}/key-matches/?team={t.id}').json()

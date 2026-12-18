@@ -16,6 +16,10 @@ def simulate(teams, fixtures, overrides=None, modifiers=None, n=10000, seed=None
     if n < 1:
         raise ValueError('n must be >= 1')
     rng = np.random.default_rng(seed)
+
+    def stream(key):
+        # seed 지정 시 경기별 독립 난수: 한 경기의 조건이 바뀌어도 다른 경기 결과는 그대로
+        return rng if seed is None else np.random.default_rng([seed, key])
     live = live or {}  # {fixture_id: (home_goals, away_goals, frac_left, home_mult, away_mult)}
     overrides = overrides or {}
     modifiers = modifiers or {}
@@ -36,8 +40,9 @@ def simulate(teams, fixtures, overrides=None, modifiers=None, n=10000, seed=None
         if f['id'] in live:
             base_h, base_a, frac, hm, am = live[f['id']]
             lam_h, lam_a = lam_h * frac * hm, lam_a * frac * am
-        hg = base_h + rng.poisson(lam_h, n)
-        ag = base_a + rng.poisson(lam_a, n)
+        match_rng = stream(f['id'])
+        hg = base_h + match_rng.poisson(lam_h, n)
+        ag = base_a + match_rng.poisson(lam_a, n)
         if forced:  # 지정 결과와 일치하도록 득점 조정
             if forced == 'H':
                 hg = np.where(hg <= ag, ag + 1, hg)
@@ -53,7 +58,7 @@ def simulate(teams, fixtures, overrides=None, modifiers=None, n=10000, seed=None
         gf[:, a] += ag
 
     # 승점 > 득실 > 다득점 > 무작위 순으로 정렬 키
-    key = pts * 1e6 + gd * 1e3 + gf + rng.random((n, k)) * 0.5
+    key = pts * 1e6 + gd * 1e3 + gf + stream(0).random((n, k)) * 0.5
     order = np.argsort(-key, axis=1)
     rank = np.empty_like(order)
     rows = np.arange(n)[:, None]

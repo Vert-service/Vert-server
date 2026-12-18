@@ -1,13 +1,14 @@
 from collections import defaultdict
 
+from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
-from matches.models import League, Team
+from matches.models import League, Match, Team
 from matches.views import _run
 
-from .models import AlertRule, AppUser, DeviceToken, Notification, Prediction
+from .models import AlertRule, AppUser, DeviceToken, MatchPrediction, Notification, Prediction
 from .services import check_alerts, get_user, user_json, user_stats
 
 
@@ -19,6 +20,7 @@ def me(request):
             user.nickname = str(request.data['nickname'])[:30] or user.nickname
         if 'favorite_team_id' in request.data:
             user.favorite_team = Team.objects.filter(pk=request.data['favorite_team_id']).first()
+            user.title_alert_on = False
         user.save()
     return Response(user_json(user))
 
@@ -137,6 +139,51 @@ def register_device(request):
     DeviceToken.objects.update_or_create(token=request.data['token'],
                                          defaults={'user': user, 'platform': request.data.get('platform', '')})
     return Response({'ok': True})
+
+
+# ---------- 기본 알림 설정 / 경기 예측 ----------
+ALERT_FLAGS = {'predicted_results': 'alert_predictions', 'favorite_results': 'alert_favorite',
+               'title_enabled': 'alert_title'}
+
+
+@api_view(['GET', 'PATCH'])
+def alert_preferences(request):
+    user = get_user(request)
+    if request.method == 'PATCH':
+        d = request.data
+        for key, field in ALERT_FLAGS.items():
+            if key in d:
+                if not isinstance(d[key], bool):
+                    return Response({'detail': f'{key}는 true/false 여야 합니다'}, status=400)
+                setattr(user, field, d[key])
+        if 'title_threshold' in d:
+            value = d['title_threshold']
+            if type(value) is not int or not (5 <= value <= 95) or value % 5:
+                return Response({'detail': '확률은 5~95 사이의 5% 단위여야 합니다'}, status=400)
+            if value != user.alert_threshold:
+                user.alert_threshold, user.title_alert_on = value, False
+        user.save()
+    return Response({**{k: getattr(user, f) for k, f in ALERT_FLAGS.items()},
+                     'title_threshold': user.alert_threshold,
+                     'favorite_team': user.favorite_team.name if user.favorite_team else None})
+
+
+@api_view(['GET', 'POST'])
+def match_predictions(request, league_id):
+    user = get_user(request)
+    league = get_object_or_404(League, pk=league_id)
+    if request.method == 'POST':
+        pick, match_id = request.data.get('pick'), request.data.get('match')
+        if pick not in MatchPrediction.PICKS or type(match_id) is not int:
+            return Response({'detail': 'match, pick(H/D/A)이 필요합니다'}, status=400)
+        match = get_object_or_404(Match, pk=match_id, league=league)
+        if match.status != 'scheduled' or match.played:
+            return Response({'detail': '시작 전 경기만 예측할 수 있습니다'}, status=400)
+        MatchPrediction.objects.update_or_create(user=user, match=match, defaults={'pick': pick})
+    picks = {p.match_id: p for p in MatchPrediction.objects.filter(user=user, match__league=league)}
+    qs = Match.objects.filter(league=league, played=False, status='scheduled').select_related('home', 'away')[:20]
+    return Response([{'id': m.id, 'round': m.round, 'home': m.home.name, 'away': m.away.name,
+                      'pick': picks[m.id].pick if m.id in picks else None} for m in qs])
 
 
 # ---------- Pro ----------

@@ -10,6 +10,8 @@ urlpatterns = [
     path('leaderboard/', views.leaderboard),
     path('alerts/rules/', views.alert_rules),
     path('alerts/check/', views.alerts_check),
+    path('alerts/preferences/', views.alert_preferences),
+    path('leagues/<int:league_id>/match-predictions/', views.match_predictions),
     path('notifications/', views.notifications),
     path('devices/', views.register_device),
     path('pro/status/', views.pro_status),

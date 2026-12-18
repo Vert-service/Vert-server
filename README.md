@@ -20,3 +20,4 @@ cp .env.example .env          # DB 기본값은 MySQL (테스트용으로만 DB_
 - Pro: `manage.py grant_pro <device_id>` 후 `X-Api-Key`로 `/api/pro/...`
 - 선호 선택용 카탈로그: `manage.py import_catalog` (Wikidata에서 축구·야구·농구·배구 리그와 구단), `GET /api/catalog/{sports,leagues}/`. 선수는 구단별 최초 조회 시 가져와 캐시
 - 회원: `/api/auth/{email/request,email/verify,signup,login,logout,me}/`, 로그인 후 `Authorization: Token <token>`. 메일은 `.env`의 `EMAIL_*`, 비어 있으면 콘솔 출력
+- 기본 알림: `/api/alerts/preferences/`(5% 단위, 기본 50%), 경기 예측 `/api/leagues/<id>/match-predictions/`. 경기 종료 시 예측·선호 구단 결과와 우승 확률 돌파 알림 생성

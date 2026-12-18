@@ -9,7 +9,7 @@ from accounts.services import account_from_request
 from matches.models import Match
 from matches.views import _run
 
-from .models import AppUser, Notification, Prediction
+from .models import AppUser, MatchPrediction, Notification, Prediction
 
 TIERS = [(70, '인간 옵타'), (50, '축구 도사'), (30, '평범한 팬'), (0, '축알못')]
 
@@ -83,9 +83,57 @@ def upset_prob(m):
     return round((pa if home_strong else ph) * 100, 1)
 
 
+def check_title_threshold(user, title_probs):
+    """선호 구단 우승 확률이 지정값을 넘는 순간 1회 알림. 내려갔다가 다시 넘으면 다시 알림."""
+    team = user.favorite_team
+    if not user.alert_title or team is None or team.id not in title_probs:
+        return None
+    current = title_probs[team.id]
+    above = current >= user.alert_threshold
+    if above == user.title_alert_on:
+        return None
+    user.title_alert_on = above
+    user.save(update_fields=['title_alert_on'])
+    if not above:
+        return None
+    return Notification.objects.create(
+        user=user, title=f'{team.name} 우승 확률 {user.alert_threshold}% 돌파', body=f'현재 우승 확률 {current}%입니다.')
+
+
+RESULT_LABEL = {'H': '홈 승', 'D': '무승부', 'A': '원정 승'}
+
+
+@transaction.atomic
+def notify_match_result(match, title_probs):
+    """경기 종료 시: 예측 결과, 선호 구단 결과, 우승 확률 돌파 알림."""
+    hg, ag = match.home_goals or 0, match.away_goals or 0
+    result = 'H' if hg > ag else 'A' if ag > hg else 'D'
+    score = f'{match.home.name} {hg}-{ag} {match.away.name}'
+    for p in MatchPrediction.objects.select_related('user').filter(match=match, correct__isnull=True):
+        p.correct = p.pick == result
+        p.save(update_fields=['correct'])
+        if p.user.alert_predictions:
+            Notification.objects.create(
+                user=p.user, title='예측 적중!' if p.correct else '예측이 빗나갔어요',
+                body=f'{score} · 내 예측: {RESULT_LABEL[p.pick]}')
+    for user in AppUser.objects.filter(alert_favorite=True, favorite_team_id__in=[match.home_id, match.away_id]):
+        mine, other = (hg, ag) if user.favorite_team_id == match.home_id else (ag, hg)
+        outcome = '승리' if mine > other else '패배' if mine < other else '무승부'
+        Notification.objects.create(user=user, title=f'{user.favorite_team.name} {outcome}', body=score)
+    for user in AppUser.objects.select_related('favorite_team').filter(
+            alert_title=True, favorite_team__league=match.league):
+        check_title_threshold(user, title_probs)
+
+
 def check_alerts(user):
     """규칙을 평가해 조건 충족 시 알림 생성 (중복 방지)."""
     created = []
+    team = user.favorite_team
+    if user.alert_title and team:
+        probs = {r['id']: r['title'] for r in _run(team.league, {}, [], 3000, seed=7)}
+        notice = check_title_threshold(user, probs)
+        if notice:
+            created.append(notice)
     for rule in user.rules.select_related('league', 'team'):
         if rule.kind == 'title_over' and rule.team:
             probs = {r['id']: r for r in _run(rule.league, {}, [], 3000, seed=7)}

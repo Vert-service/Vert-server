@@ -40,6 +40,15 @@ def _email(data):
     return email
 
 
+def _new_password(data):
+    password = _text(data, 'password', '비밀번호', 128)
+    try:
+        validate_password(password)
+    except DjangoValidationError as e:
+        raise ValidationError({'password': ' '.join(e.messages)})
+    return password
+
+
 def _phone(data):
     phone = re.sub(r'[\s-]', '', _text(data, 'phone', '전화번호', 20))
     if not re.fullmatch(r'\+?\d{9,15}', phone):
@@ -137,11 +146,7 @@ def signup(request):
     name = _text(data, 'name', '이름', 50)
     nickname = _text(data, 'nickname', '닉네임', 30)
     phone = _phone(data)
-    password = _text(data, 'password', '비밀번호', 128)
-    try:
-        validate_password(password)
-    except DjangoValidationError as e:
-        raise ValidationError({'password': ' '.join(e.messages)})
+    password = _new_password(data)
     token = data.get('verification_token')
     row = EmailVerification.objects.filter(email=email).first()
     if not row or not token or row.token_digest != digest(str(token)):
@@ -162,6 +167,32 @@ def signup(request):
 
 
 @api_view(['POST'])
+def password_request(request):
+    email = _email(request.data)
+    if not Account.objects.filter(email=email).exists():
+        raise ValidationError({'email': '가입되지 않은 이메일입니다'})
+    send_code(email)
+    return Response({'sent': True})
+
+
+@api_view(['POST'])
+def password_reset(request):
+    """인증번호 확인(auth/email/verify/)으로 받은 토큰으로 새 비밀번호를 설정한다."""
+    email = _email(request.data)
+    password = _new_password(request.data)  # 형식 오류면 토큰을 쓰지 않는다
+    with transaction.atomic():
+        # 로그인과 같은 계정 행을 잠가, 옛 비밀번호로 만든 로그인이 남지 않게 한다
+        account = Account.objects.select_for_update().filter(email=email).first()
+        if not account or not consume_token(email, request.data.get('verification_token')):
+            raise ValidationError({'email': '이메일 인증을 먼저 완료해 주세요'})
+        account.password = make_password(password)
+        account.save(update_fields=['password'])
+        account.tokens.all().delete()  # 다른 기기의 로그인도 모두 해제
+    cache.delete(f'login-fail:{digest(email)}')
+    return Response({'ok': True})
+
+
+@api_view(['POST'])
 def login(request):
     email = _email(request.data)
     password = _text(request.data, 'password', '비밀번호', 128)
@@ -169,12 +200,15 @@ def login(request):
     fails = cache.get(key, 0)
     if fails >= MAX_LOGIN_FAILS:
         raise Throttled(detail='로그인 시도가 너무 많습니다. 10분 뒤에 다시 시도해 주세요')
-    account = Account.objects.select_related('app_user').filter(email=email).first()
-    if not account or not check_password(password, account.password):
-        cache.set(key, fails + 1, 600)
-        raise ValidationError({'password': '이메일 또는 비밀번호가 올바르지 않습니다'})
+    with transaction.atomic():
+        # 비밀번호 확인부터 토큰 발급까지 잠가, 그 사이에 재설정이 끼어들지 못하게 한다
+        account = Account.objects.select_for_update().filter(email=email).first()
+        if not account or not check_password(password, account.password):
+            cache.set(key, fails + 1, 600)
+            raise ValidationError({'password': '이메일 또는 비밀번호가 올바르지 않습니다'})
+        token = issue_token(account)
     cache.delete(key)
-    return Response({'token': issue_token(account), 'account': account_json(request, account)})
+    return Response({'token': token, 'account': account_json(request, account)})
 
 
 @api_view(['POST'])
@@ -221,5 +255,7 @@ def _update(request, account):
             account.photo.delete(save=False)
         photo.seek(0)
         account.photo.save(f'{digest(account.email)[:16]}.{ext}', photo, save=False)
-    account.save()
+    # password 는 제외: 동시에 재설정한 비밀번호를 옛 값으로 되돌리지 않는다
+    account.save(update_fields=['email', 'name', 'phone', 'favorite_league', 'favorite_club',
+                                'favorite_player', 'photo'])
     apply_preferences(account)

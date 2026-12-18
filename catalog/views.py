@@ -46,14 +46,14 @@ def leagues(request):
         page = max(1, int(request.query_params.get('page', 1)))
     except ValueError:
         page = 1
-    rows = list(qs.order_by('-rank', 'name')[(page - 1) * PAGE:page * PAGE + 1])
+    rows = list(qs.order_by('-rank', 'name', 'pk')[(page - 1) * PAGE:page * PAGE + 1])
     return Response({'results': [league_json(x) for x in rows[:PAGE]], 'has_more': len(rows) > PAGE})
 
 
 @api_view(['GET'])
 def clubs(request, league_id):
     league = get_object_or_404(CatalogLeague, pk=league_id)
-    rows, more = _search(league.clubs.order_by('-rank', 'name'), request)
+    rows, more = _search(league.clubs.order_by('-rank', 'name', 'pk'), request)
     return Response({'results': [{'id': c.id, 'name': c.name} for c in rows], 'has_more': more})
 
 
@@ -81,5 +81,5 @@ def players(request, club_id):
     club = get_object_or_404(Club, pk=club_id)
     if not fetch_players(club):
         return Response({'detail': '선수 목록을 가져오지 못했습니다. 잠시 후 다시 시도해 주세요.'}, status=503)
-    rows, more = _search(club.players.order_by('-rank', 'name'), request)
+    rows, more = _search(club.players.order_by('-rank', 'name', 'pk'), request)
     return Response({'results': [{'id': p.id, 'name': p.name} for p in rows], 'has_more': more})

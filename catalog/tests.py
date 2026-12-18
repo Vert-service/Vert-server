@@ -1,3 +1,5 @@
+import http.client
+import urllib.error
 from unittest import mock
 
 from django.core.management import call_command
@@ -33,3 +35,32 @@ class CatalogTests(TestCase):
 
     def test_unknown_league_404(self):
         self.assertEqual(self.client.get('/api/catalog/leagues/999999/clubs/').status_code, 404)
+
+    def _reimport(self, clubs):
+        leagues = [{'l': WD + q, 'l_en': q, 'sl': '1'} for q in ('Q9448', 'Q324867')]
+        with mock.patch('catalog.wikidata.leagues', return_value=leagues), \
+             mock.patch('catalog.wikidata.clubs', **clubs), mock.patch('time.sleep'):
+            call_command('import_catalog', sport=['football'], verbosity=0, stderr=mock.MagicMock())
+
+    def test_reimport_updates_clubs_and_removes_stale_links(self):
+        club = Club.objects.get()
+        club.players_fetched = True
+        club.save()
+        self._reimport({'return_value': [
+            {'c': WD + 'Q9617', 'c_en': 'Arsenal', 'c_ko': '아스널', 'sl': '95', 'l': WD + 'Q324867'}]})
+        updated = Club.objects.get()
+        self.assertEqual((updated.id, updated.name, updated.name_en, updated.rank, updated.players_fetched),
+                         (club.id, '아스널', 'Arsenal', 95, True))
+        self.assertEqual([x.qid for x in updated.leagues.all()], ['Q324867'])
+
+    def test_reimport_keeps_links_when_fetch_fails(self):
+        self._reimport({'side_effect': urllib.error.URLError('down')})
+        self.assertEqual([x.qid for x in Club.objects.get().leagues.all()], ['Q9448'])
+
+    def test_truncated_player_response_is_retryable(self):
+        club = Club.objects.get()
+        with mock.patch('urllib.request.urlopen', side_effect=http.client.IncompleteRead(b'')):
+            r = self.client.get(f'/api/catalog/clubs/{club.id}/players/')
+        self.assertEqual(r.status_code, 503)
+        club.refresh_from_db()
+        self.assertFalse(club.players_fetched)

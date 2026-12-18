@@ -2,6 +2,7 @@ import io
 import re
 import shutil
 import tempfile
+from datetime import timedelta
 from unittest import mock
 
 from django.core import mail
@@ -9,10 +10,11 @@ from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from PIL import Image
 
-from accounts.models import Account
-from accounts.services import sim_team_for
+from accounts.models import Account, EmailVerification
+from accounts.services import consume_token, digest, sim_team_for
 from catalog.models import CatalogLeague, Club
 from community.models import AppUser
 
@@ -139,3 +141,11 @@ class AuthTests(TestCase):
         self.assertIn(self.post('phone/request', {'phone': '010-3333-4444'}).status_code, (401, 403))
         headers = self._join()
         self.assertEqual(self.post('phone/request', {'phone': '010-3333-4444'}, headers).status_code, 500)
+
+    def test_verification_token_is_consumed_once(self):
+        now = timezone.now()
+        EmailVerification.objects.create(email='c@example.com', code_hash='x', sent_at=now, window_start=now,
+                                         expires=now + timedelta(minutes=10), token_digest=digest('token'))
+        self.assertFalse(consume_token('c@example.com', 'wrong'))
+        self.assertTrue(consume_token('c@example.com', 'token'))
+        self.assertFalse(consume_token('c@example.com', 'token'))

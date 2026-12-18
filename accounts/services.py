@@ -85,11 +85,12 @@ def send_phone_code(account, phone):
 
 def consume_token(key, token):
     """verify_code 가 발급한 토큰이 맞으면 사용 처리."""
-    row = EmailVerification.objects.filter(email=key).first()
-    if not row or not token or row.expires < timezone.now() or row.token_digest != digest(str(token)):
+    if not token:
         return False
-    row.delete()
-    return True
+    # 조회 없이 조건부 삭제 한 번으로 처리해, 동시에 들어온 요청 중 하나만 성공한다
+    deleted, _ = EmailVerification.objects.filter(
+        email=key, token_digest=digest(str(token)), expires__gte=timezone.now()).delete()
+    return deleted == 1
 
 
 def issue_token(account):

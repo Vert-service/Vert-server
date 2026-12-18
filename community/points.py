@@ -17,9 +17,6 @@ SHOP = {
     'plus_7d': {'name': '플러스 7일 이용권', 'cost': 1500, 'plan': membership.PLUS, 'days': 7},
     'pro_1d': {'name': '프로 1일 이용권', 'cost': 700, 'plan': membership.PRO, 'days': 1},
     'pro_7d': {'name': '프로 7일 이용권', 'cost': 3500, 'plan': membership.PRO, 'days': 7},
-    'badge_seer': {'name': '칭호: 예언가', 'cost': 1000, 'badge': '예언가'},
-    'badge_tactician': {'name': '칭호: 전술가', 'cost': 3000, 'badge': '전술가'},
-    'badge_legend': {'name': '칭호: 전설', 'cost': 10000, 'badge': '전설'},
 }
 
 
@@ -72,30 +69,20 @@ def redeem(user, key):
     if not item:
         raise ValidationError({'detail': '없는 상품이에요'})
     user = AppUser.objects.select_for_update().get(pk=user.pk)
-    if 'badge' in item:
-        if item['badge'] in user.badges:
-            user.badge = item['badge']  # 이미 산 칭호는 다시 착용만
-            user.save(update_fields=['badge'])
-            return user
-    else:
-        current = membership.plan_of(user)
-        if current != membership.FREE and not user.plan_expires:
-            raise ValidationError({'detail': '기간 제한 없는 멤버쉽을 이용 중이에요'})
-        if membership.RANK[current] > membership.RANK[item['plan']]:
-            raise ValidationError({'detail': '더 높은 멤버쉽을 이용 중이에요'})
+    current = membership.plan_of(user)
+    if current != membership.FREE and not user.plan_expires:
+        raise ValidationError({'detail': '기간 제한 없는 멤버쉽을 이용 중이에요'})
+    if membership.RANK[current] > membership.RANK[item['plan']]:
+        raise ValidationError({'detail': '더 높은 멤버쉽을 이용 중이에요'})
     if available(user) < item['cost']:
         raise ValidationError({'detail': '포인트가 부족해요'})
     add(user, -item['cost'], item['name'])
-    if 'badge' in item:
-        user.badges, user.badge = [*user.badges, item['badge']], item['badge']
-        user.save(update_fields=['badges', 'badge'])
-    else:
-        start = user.plan_expires if membership.plan_of(user) == item['plan'] else timezone.now()
-        user.plan, user.plan_expires = item['plan'], start + timedelta(days=item['days'])
-        fields = ['plan', 'plan_expires']
-        if user.plan == membership.PRO and not user.api_key:
-            from .services import new_api_key  # 순환 참조 방지
-            user.api_key = new_api_key()
-            fields.append('api_key')
-        user.save(update_fields=fields)
+    start = user.plan_expires if membership.plan_of(user) == item['plan'] else timezone.now()
+    user.plan, user.plan_expires = item['plan'], start + timedelta(days=item['days'])
+    fields = ['plan', 'plan_expires']
+    if user.plan == membership.PRO and not user.api_key:
+        from .services import new_api_key  # 순환 참조 방지
+        user.api_key = new_api_key()
+        fields.append('api_key')
+    user.save(update_fields=fields)
     return user

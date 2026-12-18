@@ -19,7 +19,7 @@ class Command(BaseCommand):
         for i in range(60):
             fav = random.choice(teams)
             u = AppUser.objects.create(device_id=f'demo-device-{i:04d}', nickname=f'demo_{i}', favorite_team=fav)
-            # 팬은 자기 팀 우승을 AI보다 높게 보는 경향 (김칫국)
+            # 팬은 자기 팀 우승을 AI보다 높게 보는 경향 (하입)
             conf = max(1, min(95, int(ai[fav.id] + random.randint(5, 30))))
             Prediction.objects.create(user=u, league=lg, team=fav, kind='champion',
                                       confidence=conf, stake=100, ai_prob=ai[fav.id])

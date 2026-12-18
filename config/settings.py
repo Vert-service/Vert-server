@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     'corsheaders',
     'matches',
     'community',
+    'catalog',
 ]
 
 MIDDLEWARE = [

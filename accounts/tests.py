@@ -3,18 +3,21 @@ import json
 import re
 import shutil
 import tempfile
+import threading
 from datetime import timedelta
 from unittest import mock
 
 from django.core import mail
+from django.contrib.auth.hashers import check_password, make_password
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.db import connection
+from django.test import Client, TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.utils import timezone
 from PIL import Image
 
-from accounts.models import Account, EmailVerification
+from accounts.models import Account, AuthToken, EmailVerification
 from accounts.services import consume_token, digest, sim_team_for
 from catalog.models import CatalogLeague, Club
 from community.models import AppUser
@@ -186,3 +189,43 @@ class AuthTests(TestCase):
         self.assertIn(self.client.get('/api/auth/me/', headers=headers).status_code, (401, 403))
         self.assertEqual(self.post('login', {'email': 'a@example.com', 'password': 'Vert-pass-2026!'}).status_code, 400)
         self.assertEqual(self.post('login', {'email': 'a@example.com', 'password': 'New-pass-2026!'}).status_code, 200)
+
+
+@skipUnlessDBFeature('has_select_for_update')
+class PasswordResetRaceTests(TransactionTestCase):
+    """동시에 실행해야 해서 실제 커밋이 필요한 TransactionTestCase 를 쓴다."""
+
+    def test_reset_revokes_session_from_concurrent_login(self):
+        cache.clear()
+        user = AppUser.objects.create(device_id='race-device', nickname='race')
+        Account.objects.create(email='race@example.com', name='a', phone='01000000000', app_user=user,
+                               password=make_password('Old-pass-2026!'))
+        now = timezone.now()
+        EmailVerification.objects.create(email='race@example.com', code_hash='x', sent_at=now, window_start=now,
+                                         expires=now + timedelta(minutes=10), token_digest=digest('token'))
+        checked, release, status = threading.Event(), threading.Event(), {}
+
+        def slow_check(password, hashed):
+            checked.set()
+            release.wait(10)
+            return check_password(password, hashed)
+
+        def post(path, body):
+            try:
+                status[path] = Client().post(f'/api/auth/{path}/', body, content_type='application/json').status_code
+            finally:
+                connection.close()
+
+        login = threading.Thread(target=post, args=('login', {'email': 'race@example.com', 'password': 'Old-pass-2026!'}))
+        reset = threading.Thread(target=post, args=('password/reset', {
+            'email': 'race@example.com', 'verification_token': 'token', 'password': 'New-pass-2026!'}))
+        with mock.patch('accounts.views.check_password', slow_check):
+            login.start()
+            self.assertTrue(checked.wait(10))
+            reset.start()
+            reset.join(2)  # 로그인이 끝날 때까지 기다려야 한다
+            release.set()
+            login.join(10)
+            reset.join(10)
+        self.assertEqual(status, {'login': 200, 'password/reset': 200})
+        self.assertFalse(AuthToken.objects.exists())

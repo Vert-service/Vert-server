@@ -7,6 +7,7 @@ from rest_framework.exceptions import AuthenticationFailed
 
 from accounts.services import account_from_request
 from matches.models import Match
+from matches.names import team_ko
 from matches.views import _run
 
 from .models import AppUser, MatchPrediction, Notification, Prediction
@@ -97,7 +98,7 @@ def check_title_threshold(user, title_probs):
     if not above:
         return None
     return Notification.objects.create(
-        user=user, title=f'{team.name} 우승 확률 {user.alert_threshold}% 돌파', body=f'현재 우승 확률 {current}%입니다.')
+        user=user, title=f'{team_ko(team.name)} 우승 확률 {user.alert_threshold}% 돌파', body=f'현재 우승 확률 {current}%입니다.')
 
 
 RESULT_LABEL = {'H': '홈 승', 'D': '무승부', 'A': '원정 승'}
@@ -108,7 +109,7 @@ def notify_match_result(match, title_probs):
     """경기 종료 시: 예측 결과, 선호 구단 결과, 우승 확률 돌파 알림."""
     hg, ag = match.home_goals or 0, match.away_goals or 0
     result = 'H' if hg > ag else 'A' if ag > hg else 'D'
-    score = f'{match.home.name} {hg}-{ag} {match.away.name}'
+    score = f'{team_ko(match.home.name)} {hg}-{ag} {team_ko(match.away.name)}'
     for p in MatchPrediction.objects.select_related('user').filter(match=match, correct__isnull=True):
         p.correct = p.pick == result
         p.save(update_fields=['correct'])
@@ -119,7 +120,7 @@ def notify_match_result(match, title_probs):
     for user in AppUser.objects.filter(alert_favorite=True, favorite_team_id__in=[match.home_id, match.away_id]):
         mine, other = (hg, ag) if user.favorite_team_id == match.home_id else (ag, hg)
         outcome = '승리' if mine > other else '패배' if mine < other else '무승부'
-        Notification.objects.create(user=user, title=f'{user.favorite_team.name} {outcome}', body=score)
+        Notification.objects.create(user=user, title=f'{team_ko(user.favorite_team.name)} {outcome}', body=score)
     for user in AppUser.objects.select_related('favorite_team').filter(
             alert_title=True, favorite_team__league=match.league):
         check_title_threshold(user, title_probs)
@@ -141,7 +142,7 @@ def check_alerts(user):
             key = 'on' if cur >= rule.threshold else ''
             if key and rule.last_fired_key != key:
                 created.append(Notification.objects.create(
-                    user=user, title=f'{rule.team.name} 우승 확률 {rule.threshold:.0f}% 돌파',
+                    user=user, title=f'{team_ko(rule.team.name)} 우승 확률 {rule.threshold:.0f}% 돌파',
                     body=f'현재 우승 확률 {cur}%입니다.'))
             if rule.last_fired_key != key:
                 rule.last_fired_key = key
@@ -153,7 +154,7 @@ def check_alerts(user):
                 if up >= rule.threshold and rule.last_fired_key != key:
                     created.append(Notification.objects.create(
                         user=user, title='이변 경기 킥오프',
-                        body=f'{m.home.name} vs {m.away.name} · 이변 확률 {up}%'))
+                        body=f'{team_ko(m.home.name)} vs {team_ko(m.away.name)} · 이변 확률 {up}%'))
                     rule.last_fired_key = key
                     rule.save()
     return created

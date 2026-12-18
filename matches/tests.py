@@ -1,4 +1,5 @@
 import os
+import re
 
 from django.core.management import call_command
 from django.test import TestCase
@@ -121,3 +122,13 @@ class LiveTests(TestCase):
         data = self.client.get(f'/api/leagues/{self.league.id}/live/').json()
         self.assertEqual(len(data['timeline']), 4)
         self.assertTrue(data['briefing'])
+
+
+class TeamNameTests(TestCase):
+    def test_every_seeded_team_has_korean_name(self):
+        call_command('seed_demo', verbosity=0)
+        league = League.objects.get(code='EPL')
+        rows = self.client.get(f'/api/leagues/{league.id}/probabilities/').json()
+        self.assertTrue(all(re.search('[가-힣]', r['name_ko']) for r in rows))
+        arsenal = next(r for r in rows if r['name'] == 'Arsenal')
+        self.assertEqual(arsenal['name_ko'], '아스널')

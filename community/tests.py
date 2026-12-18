@@ -46,6 +46,8 @@ class CommunityTests(TestCase):
 
     def test_alert_title_over(self):
         self.client.patch('/api/me/', {'favorite_team_id': self.ars.id}, content_type='application/json', headers=H)
+        # 기본 우승 확률 알림은 끄고 직접 만든 규칙만 확인
+        self.client.patch('/api/alerts/preferences/', {'title_enabled': False}, content_type='application/json', headers=H)
         self.post('/api/alerts/rules/', {'kind': 'title_over', 'league': self.lg.id, 'team': self.ars.id, 'threshold': 1})
         self.assertEqual(self.post('/api/alerts/check/', {}).json()['created'], 1)
         self.assertEqual(self.post('/api/alerts/check/', {}).json()['created'], 0)  # 중복 방지

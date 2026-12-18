@@ -10,6 +10,7 @@ from matches.models import Match
 from matches.names import team_ko
 from matches.views import _run
 
+from . import membership, points
 from .models import AppUser, MatchPrediction, Notification, Prediction
 
 TIERS = [(70, '인간 옵타'), (50, '축구 도사'), (30, '평범한 팬'), (0, '축알못')]
@@ -27,6 +28,15 @@ def get_user(request):
     return user
 
 
+def find_user(request):
+    """식별 정보가 있으면 그 유저, 없으면 None (새로 만들지 않는다)."""
+    account = account_from_request(request)
+    if account:
+        return account.app_user
+    did = request.headers.get('X-Device-Id', '').strip()
+    return AppUser.objects.filter(device_id=did).first() if did else None
+
+
 def user_stats(user):
     done = user.predictions.filter(settled=True)
     total = done.count()
@@ -39,7 +49,8 @@ def user_stats(user):
 
 
 def user_json(user):
-    return {'id': user.id, 'nickname': user.nickname, 'points': user.points, 'plan': user.plan,
+    return {'id': user.id, 'nickname': user.nickname, 'points': user.points, 'plan': membership.plan_of(user),
+            'badge': user.badge,
             'favorite_team_id': user.favorite_team_id, **user_stats(user)}
 
 
@@ -56,8 +67,7 @@ def settle(league, champion_team, top_team_ids):
         p.payout = round(p.stake * (mult - 1)) if p.correct else -p.stake
         p.settled = True
         p.save()
-        p.user.points += p.payout
-        p.user.save()
+        points.add(p.user, p.payout, '우승 예측 정산')
 
 
 def _poisson_pmf(k, lam):
@@ -113,10 +123,12 @@ def notify_match_result(match, title_probs):
     for p in MatchPrediction.objects.select_related('user').filter(match=match, correct__isnull=True):
         p.correct = p.pick == result
         p.save(update_fields=['correct'])
+        earned = points.reward(p.user, points.HIT_REWARD, '경기 예측 적중') if p.correct else 0
         if p.user.alert_predictions:
+            bonus = f' · +{earned}P' if earned else ''
             Notification.objects.create(
                 user=p.user, title='예측 적중!' if p.correct else '예측이 빗나갔어요',
-                body=f'{score} · 내 예측: {RESULT_LABEL[p.pick]}')
+                body=f'{score} · 내 예측: {RESULT_LABEL[p.pick]}{bonus}')
     for user in AppUser.objects.filter(alert_favorite=True, favorite_team_id__in=[match.home_id, match.away_id]):
         mine, other = (hg, ag) if user.favorite_team_id == match.home_id else (ag, hg)
         outcome = '승리' if mine > other else '패배' if mine < other else '무승부'

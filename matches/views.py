@@ -1,4 +1,4 @@
-from django.db.models import Q
+from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import ValidationError
@@ -30,7 +30,8 @@ def health(request):
 @api_view(['GET'])
 def league_list(request):
     return Response([
-        {'id': l.id, 'code': l.code, 'name': l.name, 'season': l.season}
+        {'id': l.id, 'code': l.code, 'name': l.name, 'season': l.season,
+         'synced_at': l.synced_at.isoformat() if l.synced_at else None}
         for l in League.objects.all()
     ])
 
@@ -60,10 +61,11 @@ def _run(league, overrides, modifier_keys, n, seed=None, team_params=None):
 
 @api_view(['GET'])
 def standings(request, league_id):
-    teams = Team.objects.filter(league_id=league_id).order_by('-points', '-goal_diff', '-goals_for')
+    teams = Team.objects.filter(league_id=league_id).order_by(
+        F('position').asc(nulls_last=True), '-points', '-goal_diff', '-goals_for')
     return Response([
         {'id': t.id, 'name': t.name, 'name_ko': team_ko(t.name), 'short_name': t.short_name, 'points': t.points,
-         'goal_diff': t.goal_diff, 'rank': i + 1}
+         'goal_diff': t.goal_diff, 'played': t.played, 'goals_for': t.goals_for, 'rank': i + 1}
         for i, t in enumerate(teams)
     ])
 
@@ -100,6 +102,15 @@ def probabilities(request, league_id):
     return Response(_run(league, {}, [], 10000, seed=SIM_SEED))
 
 
+def _check_sim_limits(request, overrides, modifiers):
+    """멤버쉽에 따른 시뮬레이터 제한. 누구인지 알 수 없으면 무료로 본다."""
+    from community import membership  # 순환 참조 방지
+    from community.services import find_user
+    user = find_user(request)
+    membership.require(user, 'sim_results', len(overrides), '시뮬레이터 결과 지정은')
+    membership.require(user, 'sim_scenarios', len(set(modifiers)), '시나리오는')
+
+
 @api_view(['POST'])
 def simulate(request, league_id):
     """What-If: {overrides: {matchId: 'H'|'D'|'A'}, modifiers: [key], simulations: 10000}"""
@@ -126,6 +137,7 @@ def simulate(request, league_id):
     if n < 1:
         raise ValidationError({'simulations': '1 이상이어야 합니다'})
     n = min(n, MAX_SIMS)
+    _check_sim_limits(request, overrides, modifiers)
     rows = _run(league, overrides, modifiers, n, seed=SIM_SEED)
     return Response({'simulations': n, 'teams': rows})
 

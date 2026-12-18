@@ -1,4 +1,5 @@
 from django.db import models
+from django.utils import timezone
 
 from matches.models import League, Team
 
@@ -9,7 +10,12 @@ class AppUser(models.Model):
     nickname = models.CharField(max_length=30)
     favorite_team = models.ForeignKey(Team, null=True, blank=True, on_delete=models.SET_NULL)
     points = models.IntegerField(default=1000)  # 가상 포인트 (현금 가치 없음)
-    plan = models.CharField(max_length=10, default='free')  # free / pro
+    plan = models.CharField(max_length=10, default='free')  # free / plus / pro
+    plan_expires = models.DateTimeField(null=True, blank=True)  # 비어 있으면 기간 제한 없음
+    streak = models.PositiveIntegerField(default=0)
+    last_checkin = models.DateField(null=True, blank=True)
+    badge = models.CharField(max_length=20, blank=True)
+    badges = models.JSONField(default=list, blank=True)
     api_key = models.CharField(max_length=40, blank=True, db_index=True)
     created = models.DateTimeField(auto_now_add=True)
     # 기본 알림 설정
@@ -72,6 +78,23 @@ class MatchPrediction(models.Model):
     match = models.ForeignKey('matches.Match', on_delete=models.CASCADE, related_name='predictions')
     pick = models.CharField(max_length=1)
     correct = models.BooleanField(null=True)
+    created = models.DateTimeField(default=timezone.now)
 
     class Meta:
         unique_together = ('user', 'match')
+
+
+class PointLog(models.Model):
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name='point_logs')
+    amount = models.IntegerField()
+    reason = models.CharField(max_length=60)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-id']
+
+
+class RankingSnapshot(models.Model):
+    day = models.DateField(unique=True)  # 낮 12시 기준 날짜
+    rows = models.JSONField()
+    created = models.DateTimeField(auto_now_add=True)

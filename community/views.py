@@ -5,12 +5,14 @@ from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
+from matches.dates import KST, predict_window
 from matches.models import League, Match, Team
 from matches.names import team_ko
 from matches.views import _run
 
+from . import membership, points, ranking
 from .models import AlertRule, AppUser, DeviceToken, MatchPrediction, Notification, Prediction
-from .services import check_alerts, get_user, user_json, user_stats
+from .services import check_alerts, get_user, user_json
 
 
 @api_view(['GET', 'PATCH'])
@@ -36,9 +38,14 @@ def predictions(request, league_id):
         if kind not in Prediction.KINDS:
             return Response({'detail': 'invalid kind'}, status=400)
         conf, stake = int(d.get('confidence', 0)), int(d.get('stake', 0))
-        if not (1 <= conf <= 99) or stake < 10 or stake > user.points:
+        previous = Prediction.objects.filter(user=user, league=league, team_id=d.get('team'), kind=kind).first()
+        budget = points.available(user) + (previous.stake if previous and not previous.settled else 0)
+        if not (1 <= conf <= 99) or stake < 10 or stake > budget:
             return Response({'detail': '신뢰도(1~99) 또는 포인트가 올바르지 않습니다'}, status=400)
         team = Team.objects.get(pk=d['team'], league=league)
+        if not previous:
+            membership.require(user, 'champion_picks', user.predictions.filter(settled=False).count() + 1,
+                               '진행 중인 우승 예측은')
         probs = {r['id']: r for r in _run(league, {}, [], 3000, seed=7)}
         ai = probs[team.id]['title'] if kind == 'champion' else probs[team.id]['top']
         Prediction.objects.update_or_create(
@@ -96,13 +103,8 @@ def overconfidence(request, league_id):
 
 @api_view(['GET'])
 def leaderboard(request):
-    rows = []
-    for u in AppUser.objects.all():
-        s = user_stats(u)
-        if s['settled']:
-            rows.append({'nickname': u.nickname, 'points': u.points, **s})
-    rows.sort(key=lambda r: (-r['hit_rate'], -r['points']))
-    return Response(rows[:50])
+    """매일 낮 12시 기준 순위."""
+    return Response(ranking.latest())
 
 
 @api_view(['GET', 'POST', 'DELETE'])
@@ -113,6 +115,9 @@ def alert_rules(request):
         if d.get('kind') not in ('title_over', 'upset_kickoff'):
             return Response({'detail': 'invalid kind'}, status=400)
         league = League.objects.get(pk=d['league'])
+        if d['kind'] == 'upset_kickoff':
+            membership.require(user, 'upset_alerts', user.rules.filter(kind='upset_kickoff').count() + 1,
+                               '이변 경기 알림은')
         AlertRule.objects.create(user=user, league=league, kind=d['kind'], team_id=d.get('team'),
                                  threshold=float(d['threshold']))
     if request.method == 'DELETE':
@@ -177,26 +182,76 @@ def alert_preferences(request):
 def match_predictions(request, league_id):
     user = get_user(request)
     league = get_object_or_404(League, pk=league_id)
+    now, until = predict_window()
     if request.method == 'POST':
         pick, match_id = request.data.get('pick'), request.data.get('match')
         if pick not in MatchPrediction.PICKS or type(match_id) is not int:
             return Response({'detail': 'match, pick(H/D/A)이 필요합니다'}, status=400)
         match = get_object_or_404(Match, pk=match_id, league=league)
-        if match.status != 'scheduled' or match.played:
+        if match.status != 'scheduled' or match.played or (match.kickoff and match.kickoff <= now):
             return Response({'detail': '시작 전 경기만 예측할 수 있습니다'}, status=400)
+        if not match.kickoff or match.kickoff > until:
+            return Response({'detail': '모레 경기까지만 예측할 수 있습니다'}, status=400)
+        if not MatchPrediction.objects.filter(user=user, match=match).exists():
+            day = now.astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
+            membership.require(user, 'match_picks_per_day',
+                               user.match_predictions.filter(created__gte=day).count() + 1, '하루 경기 예측은')
         MatchPrediction.objects.update_or_create(user=user, match=match, defaults={'pick': pick})
     picks = {p.match_id: p for p in MatchPrediction.objects.filter(user=user, match__league=league)}
-    qs = Match.objects.filter(league=league, played=False, status='scheduled').select_related('home', 'away')[:20]
+    qs = Match.objects.filter(league=league, played=False, status='scheduled', kickoff__gt=now,
+                              kickoff__lte=until).select_related('home', 'away').order_by('kickoff', 'id')
     return Response([{'id': m.id, 'round': m.round, 'home': m.home.name, 'away': m.away.name,
                       'home_ko': team_ko(m.home.name), 'away_ko': team_ko(m.away.name),
+                      'kickoff': m.kickoff.astimezone(KST).isoformat(),
                       'pick': picks[m.id].pick if m.id in picks else None} for m in qs])
+
+
+# ---------- 멤버쉽 / 포인트 ----------
+@api_view(['GET'])
+def membership_info(request):
+    user = get_user(request)
+    plan = membership.plan_of(user)
+    return Response({
+        'plan': plan, 'expires': user.plan_expires.isoformat() if plan != membership.FREE and user.plan_expires else None,
+        'api_key': user.api_key if plan == membership.PRO else None,
+        'tiers': [{'key': k, 'name': membership.NAMES[k], 'features': membership.features(k)} for k in membership.RANK],
+    })
+
+
+def _points_json(user):
+    return {
+        'points': user.points, 'available': points.available(user), 'streak': user.streak,
+        'checked_in': user.last_checkin == points.today(), 'badge': user.badge,
+        'rules': [f'출석 {points.CHECKIN}P (매일)', f'{points.STREAK_DAYS}일 연속 출석 +{points.STREAK_BONUS}P',
+                  f'경기 예측 적중 {points.HIT_REWARD}P', '우승 예측 적중 시 배당 지급', '플러스 1.5배 · 프로 2배 적립'],
+        'shop': [{'key': k, 'name': v['name'], 'cost': v['cost'], 'owned': v.get('badge') in user.badges}
+                 for k, v in points.SHOP.items()],
+        'history': [{'amount': x.amount, 'reason': x.reason, 'created': x.created.isoformat()}
+                    for x in user.point_logs.all()[:20]],
+    }
+
+
+@api_view(['GET'])
+def point_status(request):
+    return Response(_points_json(get_user(request)))
+
+
+@api_view(['POST'])
+def point_checkin(request):
+    user, earned = points.check_in(get_user(request))
+    return Response({**_points_json(user), 'earned': earned})
+
+
+@api_view(['POST'])
+def point_redeem(request):
+    return Response(_points_json(points.redeem(get_user(request), request.data.get('item'))))
 
 
 # ---------- Pro ----------
 def _pro_user(request):
     key = request.headers.get('X-Api-Key') or request.query_params.get('key', '')
     user = AppUser.objects.filter(api_key=key, plan='pro').first() if key else None
-    if not user:
+    if not user or membership.plan_of(user) != membership.PRO:
         raise PermissionDenied('유효한 Pro API 키가 필요합니다')
     return user
 
@@ -204,7 +259,8 @@ def _pro_user(request):
 @api_view(['GET'])
 def pro_status(request):
     user = get_user(request)
-    return Response({'plan': user.plan, 'api_key': user.api_key if user.plan == 'pro' else None})
+    plan = membership.plan_of(user)
+    return Response({'plan': plan, 'api_key': user.api_key if plan == membership.PRO else None})
 
 
 @api_view(['POST'])

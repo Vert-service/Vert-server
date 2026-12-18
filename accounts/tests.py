@@ -171,3 +171,18 @@ class AuthTests(TestCase):
         with mock.patch('urllib.request.urlopen', side_effect=OSError), self.assertLogs('accounts.sms', 'ERROR'):
             self.assertEqual(self.post('phone/request', {'phone': '010-3333-4444'}, headers).status_code, 500)
         self.assertFalse(EmailVerification.objects.filter(email__startswith='sms:').exists())
+
+    def test_password_reset(self):
+        headers = self._join()
+        EmailVerification.objects.all().delete()  # 재요청 대기 시간 없이 시험
+        self.assertEqual(self.post('password/request', {'email': 'none@example.com'}).status_code, 400)
+        self.assertEqual(self.post('password/request', {'email': 'a@example.com'}).status_code, 200)
+        code = re.search(r'\d{6}', mail.outbox[-1].body).group()
+        token = self.post('email/verify', {'email': 'a@example.com', 'code': code}).json()['verification_token']
+        body = {'email': 'a@example.com', 'verification_token': token}
+        self.assertEqual(self.post('password/reset', {**body, 'password': '123'}).status_code, 400)
+        self.assertEqual(self.post('password/reset', {**body, 'password': 'New-pass-2026!'}).status_code, 200)
+        self.assertEqual(self.post('password/reset', {**body, 'password': 'Other-pass-2026!'}).status_code, 400)
+        self.assertIn(self.client.get('/api/auth/me/', headers=headers).status_code, (401, 403))
+        self.assertEqual(self.post('login', {'email': 'a@example.com', 'password': 'Vert-pass-2026!'}).status_code, 400)
+        self.assertEqual(self.post('login', {'email': 'a@example.com', 'password': 'New-pass-2026!'}).status_code, 200)

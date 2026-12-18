@@ -40,6 +40,15 @@ def _email(data):
     return email
 
 
+def _new_password(data):
+    password = _text(data, 'password', '비밀번호', 128)
+    try:
+        validate_password(password)
+    except DjangoValidationError as e:
+        raise ValidationError({'password': ' '.join(e.messages)})
+    return password
+
+
 def _phone(data):
     phone = re.sub(r'[\s-]', '', _text(data, 'phone', '전화번호', 20))
     if not re.fullmatch(r'\+?\d{9,15}', phone):
@@ -137,11 +146,7 @@ def signup(request):
     name = _text(data, 'name', '이름', 50)
     nickname = _text(data, 'nickname', '닉네임', 30)
     phone = _phone(data)
-    password = _text(data, 'password', '비밀번호', 128)
-    try:
-        validate_password(password)
-    except DjangoValidationError as e:
-        raise ValidationError({'password': ' '.join(e.messages)})
+    password = _new_password(data)
     token = data.get('verification_token')
     row = EmailVerification.objects.filter(email=email).first()
     if not row or not token or row.token_digest != digest(str(token)):
@@ -159,6 +164,31 @@ def signup(request):
     except IntegrityError:
         raise ValidationError({'email': '이미 가입된 이메일입니다'})
     return Response({'token': issue_token(account), 'account': account_json(request, account)}, status=201)
+
+
+@api_view(['POST'])
+def password_request(request):
+    email = _email(request.data)
+    if not Account.objects.filter(email=email).exists():
+        raise ValidationError({'email': '가입되지 않은 이메일입니다'})
+    send_code(email)
+    return Response({'sent': True})
+
+
+@api_view(['POST'])
+def password_reset(request):
+    """인증번호 확인(auth/email/verify/)으로 받은 토큰으로 새 비밀번호를 설정한다."""
+    email = _email(request.data)
+    password = _new_password(request.data)  # 형식 오류면 토큰을 쓰지 않는다
+    account = Account.objects.filter(email=email).first()
+    with transaction.atomic():
+        if not account or not consume_token(email, request.data.get('verification_token')):
+            raise ValidationError({'email': '이메일 인증을 먼저 완료해 주세요'})
+        account.password = make_password(password)
+        account.save(update_fields=['password'])
+        account.tokens.all().delete()  # 다른 기기의 로그인도 모두 해제
+    cache.delete(f'login-fail:{digest(email)}')
+    return Response({'ok': True})
 
 
 @api_view(['POST'])

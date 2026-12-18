@@ -166,6 +166,11 @@ MAILERS = {
     } if EMAIL_USER else {'BACKEND': 'django.core.mail.backends.console.EmailBackend'},
 }
 
+# 인증 문자(솔라피): 세 값이 모두 있어야 실제로 발송. 비어 있으면 개발 서버 콘솔에 출력
+SOLAPI_API_KEY = os.getenv('SOLAPI_API_KEY', '')
+SOLAPI_API_SECRET = os.getenv('SOLAPI_API_SECRET', '')
+SOLAPI_SENDER = os.getenv('SOLAPI_SENDER', '').replace('-', '')  # 솔라피에 등록한 발신번호
+
 CORS_ALLOW_ALL_ORIGINS = DEBUG
 REST_FRAMEWORK = {'DEFAULT_RENDERER_CLASSES': ['rest_framework.renderers.JSONRenderer']}
 

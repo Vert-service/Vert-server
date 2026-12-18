@@ -14,6 +14,7 @@ from rest_framework.exceptions import APIException, AuthenticationFailed, Thrott
 
 from matches.models import Team
 
+from . import sms
 from .models import AuthToken, EmailVerification
 
 CODE_TTL = timedelta(minutes=10)
@@ -70,17 +71,27 @@ def phone_key(account, phone):
 
 
 def send_phone_code(account, phone):
-    if not settings.DEBUG:
+    use_sms = sms.configured()
+    if not use_sms and not settings.DEBUG:
         raise APIException('문자 발송 서비스가 설정되지 않았습니다')
+    if use_sms and not re.fullmatch(r'01\d{8,9}', phone):
+        raise ValidationError({'phone': '국내 휴대전화 번호만 인증할 수 있습니다'})
     # 번호를 바꿔 가며 계속 요청하지 못하도록 계정 단위로도 제한
     count_key = f'sms-count:{account.pk}'
     count = cache.get(count_key, 0)
     if count >= MAX_PER_HOUR:
         raise Throttled(detail='요청이 너무 많습니다. 1시간 뒤에 다시 시도해 주세요')
-    code = _issue_code(phone_key(account, phone))
-    cache.set(count_key, count + 1, 3600)
-    # TODO: 문자 발송 업체 연동. 지금은 개발 서버 콘솔에만 출력한다.
-    print(f'[Vert SMS] {phone} 인증번호 {code}', flush=True)
+    key = phone_key(account, phone)
+    code = _issue_code(key)
+    cache.set(count_key, count + 1, 3600)  # 발송에 실패해도 횟수에 포함
+    if not use_sms:
+        print(f'[Vert SMS] {phone} 인증번호 {code}', flush=True)  # 개발용
+        return
+    try:
+        sms.send(phone, f'[Vert] 인증번호는 {code} 입니다. 10분 안에 입력해 주세요.')
+    except sms.SmsError:
+        EmailVerification.objects.filter(email=key).delete()  # 바로 다시 요청할 수 있게
+        raise APIException('문자를 보내지 못했습니다. 잠시 후 다시 시도해 주세요')
 
 
 def consume_token(key, token):

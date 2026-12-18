@@ -1,4 +1,5 @@
 import io
+import json
 import re
 import shutil
 import tempfile
@@ -22,7 +23,7 @@ D = {'X-Device-Id': 'device-abc-12345'}
 MEDIA = tempfile.mkdtemp()
 
 
-@override_settings(MEDIA_ROOT=MEDIA)
+@override_settings(MEDIA_ROOT=MEDIA, SOLAPI_API_KEY='', SOLAPI_API_SECRET='', SOLAPI_SENDER='')
 class AuthTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -149,3 +150,24 @@ class AuthTests(TestCase):
         self.assertFalse(consume_token('c@example.com', 'wrong'))
         self.assertTrue(consume_token('c@example.com', 'token'))
         self.assertFalse(consume_token('c@example.com', 'token'))
+
+    @override_settings(DEBUG=False, SOLAPI_API_KEY='key', SOLAPI_API_SECRET='secret', SOLAPI_SENDER='0200000000')
+    def test_production_phone_code_is_sent_by_sms(self):
+        headers = self._join()
+        response = io.BytesIO(b'{"failedMessageList": []}')
+        with mock.patch('urllib.request.urlopen', return_value=response) as send:
+            self.assertEqual(self.post('phone/request', {'phone': '010-3333-4444'}, headers).status_code, 200)
+        request = send.call_args.args[0]
+        self.assertRegex(request.get_header('Authorization'), r'^HMAC-SHA256 apiKey=key, date=.+, salt=.+, signature=[0-9a-f]{64}$')
+        message = json.loads(request.data)['messages'][0]
+        self.assertEqual((message['to'], message['from']), ('01033334444', '0200000000'))
+        code = re.search(r'\d{6}', message['text']).group()
+        r = self.post('phone/verify', {'phone': '01033334444', 'code': code}, headers)
+        self.assertIn('verification_token', r.json())
+
+    @override_settings(DEBUG=False, SOLAPI_API_KEY='key', SOLAPI_API_SECRET='secret', SOLAPI_SENDER='0200000000')
+    def test_sms_failure_can_be_retried(self):
+        headers = self._join()
+        with mock.patch('urllib.request.urlopen', side_effect=OSError), self.assertLogs('accounts.sms', 'ERROR'):
+            self.assertEqual(self.post('phone/request', {'phone': '010-3333-4444'}, headers).status_code, 500)
+        self.assertFalse(EmailVerification.objects.filter(email__startswith='sms:').exists())

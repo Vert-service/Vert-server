@@ -38,9 +38,11 @@ def find_user(request):
 
 
 def user_stats(user):
-    done = user.predictions.filter(settled=True)
-    total = done.count()
-    hits = done.filter(correct=True).count()
+    """우승 예측과 경기 예측을 합친 적중률. 랭킹도 같은 기준이다."""
+    champion = user.predictions.filter(settled=True)
+    matches = user.match_predictions.filter(correct__isnull=False)
+    total = champion.count() + matches.count()
+    hits = champion.filter(correct=True).count() + matches.filter(correct=True).count()
     rate = round(hits / total * 100, 1) if total else None
     tier = '미평가'
     if total:

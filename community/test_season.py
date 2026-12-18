@@ -124,6 +124,14 @@ class SeasonTests(TestCase):
             call_command('sync_football', stdout=StringIO())
         self.assertTrue(MatchPrediction.objects.get().correct)
 
+    def test_match_picks_count_in_profile_and_ranking(self):
+        user = self.me()
+        first, second = Match.objects.filter(league=self.lg)[:2]
+        MatchPrediction.objects.create(user=user, match=first, pick='H', correct=True)
+        MatchPrediction.objects.create(user=user, match=second, pick='H', correct=False)
+        for row in (self.client.get('/api/me/', headers=H).json(), self.client.get('/api/leaderboard/').json()[0]):
+            self.assertEqual((row['settled'], row['hits'], row['hit_rate'], row['tier']), (2, 1, 50.0, '축구 도사'))
+
     def test_ranking_changes_at_noon(self):
         user = self.me()
         MatchPrediction.objects.create(user=user, match=Match.objects.filter(league=self.lg).first(), pick='H')

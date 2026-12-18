@@ -6,6 +6,7 @@ from rest_framework.response import Response
 
 from . import engine
 from .models import League, Match, Team, TeamModifier
+from .names import team_ko
 
 MAX_SIMS = 20000
 SIM_SEED = 7  # 기준 확률과 What-If 결과의 차이에 난수 오차가 섞이지 않도록 고정
@@ -52,7 +53,7 @@ def _run(league, overrides, modifier_keys, n, seed=None, team_params=None):
     rank, pts = engine.simulate(teams, fixtures, overrides, mods, n=n, seed=seed, live=live)
     probs = engine.summarize(teams, rank, pts, league.champion_spots,
                              league.top_spots, league.relegation_spots)
-    rows = [{**t, **probs[t['id']]} for t in teams]
+    rows = [{**t, 'name_ko': team_ko(t['name']), **probs[t['id']]} for t in teams]
     rows.sort(key=lambda r: (r['avg_rank']))
     return rows
 
@@ -61,7 +62,7 @@ def _run(league, overrides, modifier_keys, n, seed=None, team_params=None):
 def standings(request, league_id):
     teams = Team.objects.filter(league_id=league_id).order_by('-points', '-goal_diff', '-goals_for')
     return Response([
-        {'id': t.id, 'name': t.name, 'short_name': t.short_name, 'points': t.points,
+        {'id': t.id, 'name': t.name, 'name_ko': team_ko(t.name), 'short_name': t.short_name, 'points': t.points,
          'goal_diff': t.goal_diff, 'rank': i + 1}
         for i, t in enumerate(teams)
     ])
@@ -84,8 +85,10 @@ def fixtures(request, league_id):
         diff = lambda opp: max(1, min(5, round(1 + (strength(opp) - 0.6) * 4)))
         data.append({
             'id': m.id, 'round': m.round,
-            'home': {'id': m.home_id, 'name': m.home.name, 'short_name': m.home.short_name},
-            'away': {'id': m.away_id, 'name': m.away.name, 'short_name': m.away.short_name},
+            'home': {'id': m.home_id, 'name': m.home.name, 'name_ko': team_ko(m.home.name),
+                     'short_name': m.home.short_name},
+            'away': {'id': m.away_id, 'name': m.away.name, 'name_ko': team_ko(m.away.name),
+                     'short_name': m.away.short_name},
             'home_difficulty': diff(m.away), 'away_difficulty': diff(m.home),
         })
     return Response(data)
@@ -152,6 +155,7 @@ def key_matches(request, league_id):
         w = {r['id']: r for r in _run(league, {m.id: win}, [], 2000)}[team_id]['title']
         l = {r['id']: r for r in _run(league, {m.id: lose}, [], 2000)}[team_id]['title']
         out.append({'id': m.id, 'round': m.round, 'home': m.home.name, 'away': m.away.name,
+                    'home_ko': team_ko(m.home.name), 'away_ko': team_ko(m.away.name),
                     'swing': round(w - l, 1), 'title_if_win': w, 'title_if_lose': l})
     out.sort(key=lambda x: -x['swing'])
     return Response({'base_title': base, 'matches': out[:3]})
@@ -195,10 +199,12 @@ def live_overview(request, league_id):
                  'title': {names[int(t)]: s.data[str(t)]['title'] if str(t) in s.data else s.data[t]['title']
                            for t in top_ids}} for s in snaps]
     return Response({
-        'matches': [{'id': m.id, 'home': m.home.name, 'away': m.away.name, 'home_goals': m.home_goals,
+        'matches': [{'id': m.id, 'home': m.home.name, 'away': m.away.name,
+                     'home_ko': team_ko(m.home.name), 'away_ko': team_ko(m.away.name), 'home_goals': m.home_goals,
                      'away_goals': m.away_goals, 'minute': m.minute} for m in live_matches],
         'briefing': recent[0].briefing if recent else '',
         'events': [{'minute': e.minute, 'kind': e.kind, 'text': e.text}
                    for e in MatchEvent.objects.filter(match__league=league).order_by('-id')[:15]],
         'timeline': timeline,
+        'names_ko': {n: team_ko(n) for n in names.values()},  # timeline 의 title 키(영문) → 한글
     })

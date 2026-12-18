@@ -6,6 +6,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from matches.models import League, Match, Team
+from matches.names import team_ko
 from matches.views import _run
 
 from .models import AlertRule, AppUser, DeviceToken, MatchPrediction, Notification, Prediction
@@ -45,7 +46,7 @@ def predictions(request, league_id):
             defaults={'confidence': conf, 'stake': stake, 'ai_prob': ai},
             create_defaults={'confidence': conf, 'stake': stake, 'ai_prob': ai})
     qs = Prediction.objects.filter(user=user, league=league).select_related('team')
-    return Response([{'id': p.id, 'team': p.team.name, 'team_id': p.team_id, 'kind': p.kind,
+    return Response([{'id': p.id, 'team': p.team.name, 'team_ko': team_ko(p.team.name), 'team_id': p.team_id, 'kind': p.kind,
                       'confidence': p.confidence, 'stake': p.stake, 'ai_prob': p.ai_prob,
                       'settled': p.settled, 'correct': p.correct, 'payout': p.payout} for p in qs])
 
@@ -63,16 +64,18 @@ def crowd(request, league_id):
     for p in preds:
         weight[p.team_id] += p.confidence
     total = sum(weight.values())
-    rows = [{'id': t, 'name': ai[t]['name'], 'ai': ai[t]['title'],
+    rows = [{'id': t, 'name': ai[t]['name'], 'name_ko': ai[t]['name_ko'], 'ai': ai[t]['title'],
              'crowd': round(weight[t] / total * 100, 1) if total else 0.0}
             for t in ai]
     rows.sort(key=lambda r: -max(r['ai'], r['crowd']))
     rows = rows[:8]
     gap = max(rows, key=lambda r: abs(r['crowd'] - r['ai']), default=None)
-    headline = ''
+    headline = headline_ko = ''
     if gap and total:
-        headline = (f"AI는 {gap['name']} 우승 {gap['ai']}%를 봤지만, 유저들은 {gap['crowd']}%를 믿고 있습니다.")
-    return Response({'headline': headline, 'participants': preds.values('user').distinct().count(), 'teams': rows})
+        headline, headline_ko = (
+            f"AI는 {name} 우승 {gap['ai']}%를 봤지만, 유저들은 {gap['crowd']}%를 믿고 있습니다."
+            for name in (gap['name'], gap['name_ko']))
+    return Response({'headline': headline, 'headline_ko': headline_ko, 'participants': preds.values('user').distinct().count(), 'teams': rows})
 
 
 @api_view(['GET'])
@@ -85,7 +88,7 @@ def overconfidence(request, league_id):
         if p.user.favorite_team_id == p.team_id:
             gaps[p.team_id].append(p.confidence - ai[p.team_id])
     names = {t.id: t.name for t in Team.objects.filter(league=league)}
-    rows = [{'team_id': t, 'team': names[t], 'fans': len(g), 'index': round(sum(g) / len(g), 1)}
+    rows = [{'team_id': t, 'team': names[t], 'team_ko': team_ko(names[t]), 'fans': len(g), 'index': round(sum(g) / len(g), 1)}
             for t, g in gaps.items()]
     rows.sort(key=lambda r: -r['index'])
     return Response(rows)
@@ -115,6 +118,7 @@ def alert_rules(request):
     if request.method == 'DELETE':
         AlertRule.objects.filter(user=user, pk=request.query_params.get('id')).delete()
     return Response([{'id': r.id, 'kind': r.kind, 'team': r.team.name if r.team else None,
+                      'team_ko': team_ko(r.team.name) if r.team else None,
                       'threshold': r.threshold} for r in user.rules.select_related('team')])
 
 
@@ -165,7 +169,8 @@ def alert_preferences(request):
         user.save()
     return Response({**{k: getattr(user, f) for k, f in ALERT_FLAGS.items()},
                      'title_threshold': user.alert_threshold,
-                     'favorite_team': user.favorite_team.name if user.favorite_team else None})
+                     'favorite_team': user.favorite_team.name if user.favorite_team else None,
+                     'favorite_team_ko': team_ko(user.favorite_team.name) if user.favorite_team else None})
 
 
 @api_view(['GET', 'POST'])
@@ -183,6 +188,7 @@ def match_predictions(request, league_id):
     picks = {p.match_id: p for p in MatchPrediction.objects.filter(user=user, match__league=league)}
     qs = Match.objects.filter(league=league, played=False, status='scheduled').select_related('home', 'away')[:20]
     return Response([{'id': m.id, 'round': m.round, 'home': m.home.name, 'away': m.away.name,
+                      'home_ko': team_ko(m.home.name), 'away_ko': team_ko(m.away.name),
                       'pick': picks[m.id].pick if m.id in picks else None} for m in qs])
 
 

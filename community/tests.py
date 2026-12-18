@@ -5,6 +5,7 @@ from django.test import TestCase
 
 from community.models import AppUser
 from matches.models import League, Match, Team
+from matches.names import team_ko
 
 H = {'X-Device-Id': 'test-device-0001'}
 
@@ -89,7 +90,7 @@ class DefaultAlertTests(TestCase):
             self.client.post(f'/api/live/{m.id}/events/', body, content_type='application/json', headers=admin)
         titles = [n['title'] for n in self.client.get('/api/notifications/', headers=H).json()]
         self.assertIn('예측 적중!', titles)
-        self.assertIn(f'{m.home.name} 승리', titles)
+        self.assertIn(f'{team_ko(m.home.name)} 승리', titles)
         self.assertEqual(sum('돌파' in x for x in titles), 1)  # Man City 는 5% 이상
         res = self.client.post(url, {'match': m.id, 'pick': 'A'}, content_type='application/json', headers=H)
         self.assertEqual(res.status_code, 400)

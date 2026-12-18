@@ -1,6 +1,7 @@
 """라이브 이벤트 반영, 확률 스냅샷, AI 브리핑(규칙 기반)."""
 from .models import Match, MatchEvent, ProbSnapshot, Team
 from .views import _run
+from .names import team_ko
 
 SNAP_N = 3000
 SNAP_SEED = 7  # 같은 난수 → 이벤트 전후 차이만 순수하게 반영
@@ -40,14 +41,14 @@ def make_briefing(event, before, after, names):
 
 def apply_event(match, kind, minute, team_id=None):
     league = match.league
-    names = {t.id: t.name for t in Team.objects.filter(league=league)}
+    names = {t.id: team_ko(t.name) for t in Team.objects.filter(league=league)}
     before = snapshot_data(league)
     text = ''
     if kind == 'kickoff':
         match.status = 'live'
         match.home_goals = match.home_goals or 0
         match.away_goals = match.away_goals or 0
-        text = f'{match.home.name} vs {match.away.name} 킥오프'
+        text = f'{team_ko(match.home.name)} vs {team_ko(match.away.name)} 킥오프'
     elif kind == 'goal':
         if team_id == match.home_id:
             match.home_goals = (match.home_goals or 0) + 1
@@ -72,7 +73,7 @@ def apply_event(match, kind, minute, team_id=None):
             team.goal_diff += gf - ga
             team.goals_for += gf
             team.save()
-        text = f'종료 {match.home.name} {hg}-{ag} {match.away.name}'
+        text = f'종료 {team_ko(match.home.name)} {hg}-{ag} {team_ko(match.away.name)}'
     match.minute = 90 if kind == 'fulltime' else minute
     match.save()
     event = MatchEvent.objects.create(match=match, minute=match.minute, kind=kind, team_id=team_id, text=text)

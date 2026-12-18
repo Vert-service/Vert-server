@@ -1,6 +1,7 @@
 from collections import defaultdict
 
 from rest_framework.decorators import api_view
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from matches.models import League, Team
@@ -136,3 +137,47 @@ def register_device(request):
     DeviceToken.objects.update_or_create(token=request.data['token'],
                                          defaults={'user': user, 'platform': request.data.get('platform', '')})
     return Response({'ok': True})
+
+
+# ---------- Pro ----------
+def _pro_user(request):
+    key = request.headers.get('X-Api-Key') or request.query_params.get('key', '')
+    user = AppUser.objects.filter(api_key=key, plan='pro').first() if key else None
+    if not user:
+        raise PermissionDenied('유효한 Pro API 키가 필요합니다')
+    return user
+
+
+@api_view(['GET'])
+def pro_status(request):
+    user = get_user(request)
+    return Response({'plan': user.plan, 'api_key': user.api_key if user.plan == 'pro' else None})
+
+
+@api_view(['POST'])
+def pro_simulate(request, league_id):
+    """고해상도: 최대 5만 회 + 팀별 attack/defense(xG) 커스텀."""
+    _pro_user(request)
+    league = League.objects.get(pk=league_id)
+    d = request.data
+    params = {int(k): v for k, v in (d.get('team_params') or {}).items()}
+    overrides = {int(k): v for k, v in (d.get('overrides') or {}).items() if v in ('H', 'D', 'A')}
+    n = min(int(d.get('simulations', 50000)), 50000)
+    rows = _run(league, overrides, d.get('modifiers') or [], n, team_params=params)
+    return Response({'simulations': n, 'teams': rows})
+
+
+@api_view(['GET'])
+def pro_embed(request, league_id):
+    """임베드 위젯 (iframe용 HTML)."""
+    from django.http import HttpResponse
+    _pro_user(request)
+    league = League.objects.get(pk=league_id)
+    rows = _run(league, {}, [], 10000, seed=7)
+    rows.sort(key=lambda r: -r['title'])
+    body = ''.join(
+        f"<tr><td>{r['name']}</td><td><div style='background:#2ee6a6;height:8px;width:{max(r['title'], 0.5) * 2}px'></div></td>"
+        f"<td>{r['title']}%</td></tr>" for r in rows[:8])
+    html = (f"<html><body style='font-family:sans-serif;background:#0e1116;color:#f2f4f8'>"
+            f"<h4>{league.name} 우승 확률 · Vert</h4><table>{body}</table></body></html>")
+    return HttpResponse(html)

@@ -1,5 +1,6 @@
 import math
 import random
+import secrets
 
 from django.db import transaction
 from rest_framework.exceptions import AuthenticationFailed
@@ -33,8 +34,12 @@ def user_stats(user):
 
 
 def user_json(user):
-    return {'id': user.id, 'nickname': user.nickname, 'points': user.points,
+    return {'id': user.id, 'nickname': user.nickname, 'points': user.points, 'plan': user.plan,
             'favorite_team_id': user.favorite_team_id, **user_stats(user)}
+
+
+def new_api_key():
+    return 'vk_' + secrets.token_hex(16)
 
 
 @transaction.atomic

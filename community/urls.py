@@ -12,4 +12,7 @@ urlpatterns = [
     path('alerts/check/', views.alerts_check),
     path('notifications/', views.notifications),
     path('devices/', views.register_device),
+    path('pro/status/', views.pro_status),
+    path('pro/leagues/<int:league_id>/simulate/', views.pro_simulate),
+    path('pro/embed/<int:league_id>/', views.pro_embed),
 ]

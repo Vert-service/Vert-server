@@ -1,6 +1,7 @@
 from django.core.management import call_command
 from django.test import TestCase
 
+from community.models import AppUser
 from matches.models import League, Team
 
 H = {'X-Device-Id': 'test-device-0001'}
@@ -46,3 +47,14 @@ class CommunityTests(TestCase):
         self.assertEqual(self.post('/api/alerts/check/', {}).json()['created'], 1)
         self.assertEqual(self.post('/api/alerts/check/', {}).json()['created'], 0)  # 중복 방지
         self.assertEqual(len(self.client.get('/api/notifications/', headers=H).json()), 1)
+
+    def test_pro_gate(self):
+        self.assertEqual(self.post(f'/api/pro/leagues/{self.lg.id}/simulate/', {}).status_code, 403)
+        self.client.get('/api/me/', headers=H)
+        call_command('grant_pro', 'test-device-0001', verbosity=0)
+        key = AppUser.objects.get(device_id='test-device-0001').api_key
+        r = self.post(f'/api/pro/leagues/{self.lg.id}/simulate/',
+                      {'simulations': 20000, 'team_params': {str(self.ars.id): {'attack': 2.0}}},
+                      headers={'X-Api-Key': key})
+        self.assertEqual(r.json()['simulations'], 20000)
+        self.assertEqual(self.client.get(f'/api/pro/embed/{self.lg.id}/?key={key}').status_code, 200)

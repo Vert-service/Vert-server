@@ -17,3 +17,4 @@ cp .env.example .env          # DB 기본값은 MySQL (테스트용으로만 DB_
 - 라이브: `POST /api/live/<match_id>/events/` (X-Admin-Key, kind=kickoff|goal|red|injury|fulltime) → 확률 스냅샷·AI 브리핑(규칙 기반) 생성, `GET /api/leagues/<id>/live/`
 - 예측/티어/김칫국: `X-Device-Id` 헤더 기반 익명 유저. 정산: `manage.py settle_season EPL ARS --top MCI,ARS`. 데모 유저: `seed_demo_community`
 - 알림: 규칙(`/api/alerts/rules/`) + `/api/alerts/check/` (인앱 알림함, 기기 토큰은 `/api/devices/`에 저장만)
+- Pro: `manage.py grant_pro <device_id>` 후 `X-Api-Key`로 `/api/pro/...`

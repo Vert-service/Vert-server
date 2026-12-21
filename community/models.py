@@ -98,3 +98,27 @@ class RankingSnapshot(models.Model):
     day = models.DateField(unique=True)  # 낮 12시 기준 날짜
     rows = models.JSONField()
     created = models.DateTimeField(auto_now_add=True)
+
+
+class PathRun(models.Model):
+    """경로 계산기 실행 기록. 하루 사용 횟수를 세는 데 쓴다."""
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name='path_runs')
+    league = models.ForeignKey(League, on_delete=models.CASCADE)
+    team = models.ForeignKey(Team, on_delete=models.CASCADE)
+    created = models.DateTimeField(auto_now_add=True)
+
+
+class SavedPath(models.Model):
+    """저장한 경로 계산 결과 (비교용)."""
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name='saved_paths')
+    league = models.ForeignKey(League, on_delete=models.CASCADE)
+    team = models.ForeignKey(Team, on_delete=models.CASCADE)
+    goal = models.CharField(max_length=10)  # title / top / survive
+    target = models.PositiveSmallIntegerField()
+    games = models.PositiveSmallIntegerField()
+    result = models.JSONField()  # {base, min_wins, rows: [{wins, prob}]}
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-id']
+

@@ -1,9 +1,11 @@
+import math
 from collections import defaultdict
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework.decorators import api_view
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from matches.dates import KST, predict_window
@@ -11,8 +13,8 @@ from matches.models import League, Match, Team
 from matches.names import team_ko
 from matches.views import _run
 
-from . import membership, points, ranking
-from .models import AlertRule, AppUser, DeviceToken, MatchPrediction, Notification, Prediction
+from . import membership, pathcalc, points, ranking
+from .models import AlertRule, AppUser, DeviceToken, MatchPrediction, Notification, PathRun, Prediction, SavedPath
 from .services import check_alerts, get_user, user_json
 
 
@@ -296,3 +298,111 @@ def pro_embed(request, league_id):
     html = (f"<html><body style='font-family:sans-serif;background:#0e1116;color:#f2f4f8'>"
             f"<h4>{league.name} 우승 확률 · Vert</h4><table>{body}</table></body></html>")
     return HttpResponse(html)
+
+
+# ---------- 경로 계산기 ----------
+def _int_field(data, key, low, high):
+    raw = data.get(key)
+    # 불리언·소수는 int() 가 조용히 바꿔 버리므로 변환 전에 거른다
+    ok = not isinstance(raw, bool) and not (isinstance(raw, float) and not raw.is_integer())
+    try:
+        value = int(raw) if ok else None
+    except (TypeError, ValueError, OverflowError):
+        value = None
+    if value is None or not low <= value <= high:
+        raise ValidationError({key: f'{low}~{high} 사이의 정수여야 합니다'})
+    return value
+
+
+def _path_params(data):
+    league = get_object_or_404(League, pk=_int_field(data, 'league', 1, 2**31 - 1))
+    team = get_object_or_404(Team, pk=_int_field(data, 'team', 1, 2**31 - 1), league=league)
+    goal = data.get('goal')
+    if not isinstance(goal, str) or goal not in pathcalc.GOALS:
+        raise ValidationError({'goal': 'title/top/survive 중 하나여야 합니다'})
+    return league, team, goal, _int_field(data, 'target', 1, 99), _int_field(data, 'games', 1, pathcalc.MAX_GAMES)
+
+
+def _today_start():
+    return timezone.now().astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+@api_view(['POST'])
+def path_calc(request, league_id):
+    """{team, goal: title|top|survive, target: 1~99, games: 1~8} → 승수별 목표 달성 확률."""
+    user = get_user(request)
+    if not isinstance(request.data, dict):
+        raise ValidationError('JSON 객체여야 합니다')
+    league, team, goal, target, games = _path_params({**request.data, 'league': league_id})
+    # 시뮬레이션 동안 유저 행을 잠그지 않도록, 한도는 먼저 가볍게 확인하고 계산한 뒤 잠금 안에서 다시 확인한다
+    membership.require(user, 'path_runs_per_day', user.path_runs.filter(created__gte=_today_start()).count() + 1,
+                       '하루 경로 계산은')
+    result = pathcalc.compute(league, team, goal, target, games)
+    if not result['matches']:
+        raise ValidationError({'games': '남은 경기가 없어요'})  # 계산할 것이 없으면 횟수를 쓰지 않는다
+    with transaction.atomic():
+        user = points.lock(user)
+        used = user.path_runs.filter(created__gte=_today_start()).count()
+        membership.require(user, 'path_runs_per_day', used + 1, '하루 경로 계산은')
+        PathRun.objects.create(user=user, league=league, team=team)
+    allowed = membership.limit(user, 'path_runs_per_day')
+    return Response({'team': team.id, 'goal': goal, 'target': target, 'games': len(result['matches']),
+                     'remaining': None if allowed is None else max(allowed - used - 1, 0), **result})
+
+
+def _saved_json(p):
+    return {'id': p.id, 'league': p.league_id, 'league_name': p.league.name, 'team': p.team_id,
+            'team_ko': team_ko(p.team.name), 'goal': p.goal, 'target': p.target, 'games': p.games,
+            'result': p.result, 'created': p.created.isoformat()}
+
+
+def _paths_json(user):
+    allowed = membership.limit(user, 'path_runs_per_day')
+    used = user.path_runs.filter(created__gte=_today_start()).count()
+    return {'runs_remaining': None if allowed is None else max(allowed - used, 0),
+            'saved_limit': membership.limit(user, 'saved_paths'),
+            'saved': [_saved_json(p) for p in user.saved_paths.select_related('league', 'team')]}
+
+
+def _clean_result(raw):
+    """저장할 결과의 모양만 확인한다 (개인 비교용이라 값은 그대로 둔다)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get('rows'), list) or not 1 <= len(raw['rows']) <= pathcalc.MAX_GAMES + 1:
+        raise ValidationError({'result': 'rows 가 있는 객체여야 합니다'})
+
+    def number(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValidationError({'result': '숫자여야 합니다'})
+        try:
+            if not math.isfinite(float(v)):
+                raise ValueError
+            return float(v)
+        except (ValueError, OverflowError):  # inf·nan, 너무 큰 정수
+            raise ValidationError({'result': '표현할 수 있는 숫자여야 합니다'})
+
+    rows = []
+    for r in raw['rows']:
+        if not isinstance(r, dict):
+            raise ValidationError({'result': 'rows 는 {wins, prob} 이어야 합니다'})
+        rows.append({'wins': int(number(r.get('wins'))), 'prob': number(r.get('prob'))})
+    min_wins = raw.get('min_wins')
+    base = raw.get('base')
+    return {'base': None if base is None else number(base),
+            'min_wins': None if min_wins is None else int(number(min_wins)), 'rows': rows}
+
+
+@api_view(['GET', 'POST', 'DELETE'])
+def saved_paths(request):
+    user = get_user(request)
+    if request.method == 'POST':
+        if not isinstance(request.data, dict):
+            raise ValidationError('JSON 객체여야 합니다')
+        league, team, goal, target, games = _path_params(request.data)
+        result = _clean_result(request.data.get('result'))
+        with transaction.atomic():
+            user = points.lock(user)
+            membership.require(user, 'saved_paths', user.saved_paths.count() + 1, '저장한 경로는')
+            SavedPath.objects.create(user=user, league=league, team=team, goal=goal, target=target,
+                                     games=games, result=result)
+    if request.method == 'DELETE':
+        SavedPath.objects.filter(user=user, pk=request.query_params.get('id')).delete()
+    return Response(_paths_json(user))

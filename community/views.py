@@ -47,19 +47,25 @@ def predictions(request, league_id):
         with transaction.atomic():
             user = points.lock(user)
             previous = Prediction.objects.filter(user=user, league=league, team=team, kind=kind).first()
+            if previous and previous.settled and (previous.confidence, previous.stake) != (conf, stake):
+                return Response({'detail': '정산이 끝난 예측은 바꿀 수 없어요'}, status=400)
             budget = points.available(user) + (previous.stake if previous and not previous.settled else 0)
             if not (1 <= conf <= 99) or stake < 10 or stake > budget:
                 return Response({'detail': '신뢰도(1~99) 또는 포인트가 올바르지 않습니다'}, status=400)
             if not previous:
                 membership.require(user, 'champion_picks', user.predictions.filter(settled=False).count() + 1,
                                    '진행 중인 우승 예측은')
-            Prediction.objects.update_or_create(
-                user=user, league=league, team=team, kind=kind,
-                defaults={'confidence': conf, 'stake': stake, 'ai_prob': ai})
+            # 같은 값을 다시 보내면 그대로 둔다 (시각·당시 AI 확률을 유지해 인증 카드가 흔들리지 않게)
+            if not previous or (previous.confidence, previous.stake) != (conf, stake):
+                Prediction.objects.update_or_create(
+                    user=user, league=league, team=team, kind=kind,
+                    defaults={'confidence': conf, 'stake': stake, 'ai_prob': ai})
     qs = Prediction.objects.filter(user=user, league=league).select_related('team')
     return Response([{'id': p.id, 'team': p.team.name, 'team_ko': team_ko(p.team.name), 'team_id': p.team_id, 'kind': p.kind,
                       'confidence': p.confidence, 'stake': p.stake, 'ai_prob': p.ai_prob,
-                      'settled': p.settled, 'correct': p.correct, 'payout': p.payout} for p in qs])
+                      'settled': p.settled, 'correct': p.correct, 'payout': p.payout,
+                      'created': p.created.isoformat(), 'updated': p.updated.isoformat(),
+                      'edited': p.updated > p.created} for p in qs])
 
 
 @api_view(['GET'])

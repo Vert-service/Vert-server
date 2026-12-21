@@ -1,3 +1,4 @@
+import math
 from collections import defaultdict
 
 from django.db import transaction
@@ -301,9 +302,12 @@ def pro_embed(request, league_id):
 
 # ---------- 경로 계산기 ----------
 def _int_field(data, key, low, high):
+    raw = data.get(key)
+    # 불리언·소수는 int() 가 조용히 바꿔 버리므로 변환 전에 거른다
+    ok = not isinstance(raw, bool) and not (isinstance(raw, float) and not raw.is_integer())
     try:
-        value = int(data.get(key))
-    except (TypeError, ValueError):
+        value = int(raw) if ok else None
+    except (TypeError, ValueError, OverflowError):
         value = None
     if value is None or not low <= value <= high:
         raise ValidationError({key: f'{low}~{high} 사이의 정수여야 합니다'})
@@ -314,7 +318,7 @@ def _path_params(data):
     league = get_object_or_404(League, pk=_int_field(data, 'league', 1, 2**31 - 1))
     team = get_object_or_404(Team, pk=_int_field(data, 'team', 1, 2**31 - 1), league=league)
     goal = data.get('goal')
-    if goal not in pathcalc.GOALS:
+    if not isinstance(goal, str) or goal not in pathcalc.GOALS:
         raise ValidationError({'goal': 'title/top/survive 중 하나여야 합니다'})
     return league, team, goal, _int_field(data, 'target', 1, 99), _int_field(data, 'games', 1, pathcalc.MAX_GAMES)
 
@@ -330,12 +334,17 @@ def path_calc(request, league_id):
     if not isinstance(request.data, dict):
         raise ValidationError('JSON 객체여야 합니다')
     league, team, goal, target, games = _path_params({**request.data, 'league': league_id})
+    # 시뮬레이션 동안 유저 행을 잠그지 않도록, 한도는 먼저 가볍게 확인하고 계산한 뒤 잠금 안에서 다시 확인한다
+    membership.require(user, 'path_runs_per_day', user.path_runs.filter(created__gte=_today_start()).count() + 1,
+                       '하루 경로 계산은')
+    result = pathcalc.compute(league, team, goal, target, games)
+    if not result['matches']:
+        raise ValidationError({'games': '남은 경기가 없어요'})  # 계산할 것이 없으면 횟수를 쓰지 않는다
     with transaction.atomic():
         user = points.lock(user)
         used = user.path_runs.filter(created__gte=_today_start()).count()
         membership.require(user, 'path_runs_per_day', used + 1, '하루 경로 계산은')
-        PathRun.objects.create(user=user, league=league, team=team)  # 계산이 실패하면 함께 취소된다
-        result = pathcalc.compute(league, team, goal, target, games)
+        PathRun.objects.create(user=user, league=league, team=team)
     allowed = membership.limit(user, 'path_runs_per_day')
     return Response({'team': team.id, 'goal': goal, 'target': target, 'games': len(result['matches']),
                      'remaining': None if allowed is None else max(allowed - used - 1, 0), **result})
@@ -359,18 +368,26 @@ def _clean_result(raw):
     """저장할 결과의 모양만 확인한다 (개인 비교용이라 값은 그대로 둔다)."""
     if not isinstance(raw, dict) or not isinstance(raw.get('rows'), list) or not 1 <= len(raw['rows']) <= pathcalc.MAX_GAMES + 1:
         raise ValidationError({'result': 'rows 가 있는 객체여야 합니다'})
-    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    def number(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValidationError({'result': '숫자여야 합니다'})
+        try:
+            if not math.isfinite(float(v)):
+                raise ValueError
+            return float(v)
+        except (ValueError, OverflowError):  # inf·nan, 너무 큰 정수
+            raise ValidationError({'result': '표현할 수 있는 숫자여야 합니다'})
+
     rows = []
     for r in raw['rows']:
-        if not isinstance(r, dict) or not number(r.get('wins')) or not number(r.get('prob')):
+        if not isinstance(r, dict):
             raise ValidationError({'result': 'rows 는 {wins, prob} 이어야 합니다'})
-        rows.append({'wins': int(r['wins']), 'prob': float(r['prob'])})
+        rows.append({'wins': int(number(r.get('wins'))), 'prob': number(r.get('prob'))})
     min_wins = raw.get('min_wins')
-    if min_wins is not None and not number(min_wins):
-        raise ValidationError({'result': 'min_wins 는 숫자여야 합니다'})
     base = raw.get('base')
-    return {'base': float(base) if number(base) else None,
-            'min_wins': None if min_wins is None else int(min_wins), 'rows': rows}
+    return {'base': None if base is None else number(base),
+            'min_wins': None if min_wins is None else int(number(min_wins)), 'rows': rows}
 
 
 @api_view(['GET', 'POST', 'DELETE'])

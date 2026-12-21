@@ -1,8 +1,12 @@
+from datetime import timedelta
+
 from django.core.management import call_command
+from django.db.models import Q
+from django.utils import timezone
 from django.test import TestCase
 
 from community.models import AppUser, PathRun
-from matches.models import League, Team
+from matches.models import League, Match, Team
 
 H = {'X-Device-Id': 'path-device-0001'}
 JSON = 'application/json'
@@ -99,3 +103,41 @@ class PathCalcTests(TestCase):
         self.assertIn('경로 계산기 하루 3회', tiers['free'])
         self.assertIn('경로 계산기 하루 무제한', tiers['pro'])
         self.assertIn('경로 저장·비교 1개', tiers['free'])
+
+    def test_next_games_follow_kickoff_order(self):
+        mine = Match.objects.filter(Q(home=self.team) | Q(away=self.team), league=self.lg, played=False).order_by('round', 'id')
+        first, second = mine[0], mine[1]
+        now = timezone.now()
+        # 라운드 순서와 킥오프 순서를 뒤집는다
+        Match.objects.filter(pk=first.pk).update(kickoff=now + timedelta(days=9))
+        Match.objects.filter(pk=second.pk).update(kickoff=now + timedelta(days=1))
+        Match.objects.filter(pk__in=[m.pk for m in mine[2:]]).update(kickoff=now + timedelta(days=30))
+        rounds = [m['round'] for m in self.calc(games=2).json()['matches']]
+        self.assertEqual(rounds, [second.round, first.round])
+
+    def test_empty_calculation_is_rejected_and_free(self):
+        Match.objects.filter(Q(home=self.team) | Q(away=self.team), league=self.lg).update(played=True)
+        self.assertEqual(self.calc().status_code, 400)
+        self.assertEqual(PathRun.objects.count(), 0)
+
+    def test_strict_parameter_types(self):
+        for over in ({'goal': ['title']}, {'goal': {'a': 1}}, {'games': True}, {'games': 2.5}, {'target': 80.5},
+                     {'team': True}, {'target': None}):
+            self.assertEqual(self.calc(**over).status_code, 400, over)
+        self.assertEqual(self.calc(games=2.0, target=80.0).status_code, 200)  # 정수 값인 소수는 허용
+        self.assertEqual(self.saved(goal=['top']).status_code, 400)
+        self.assertEqual(self.saved(games=True).status_code, 400)
+
+    def test_saved_result_numbers_must_be_finite(self):
+        huge = 10 ** 400
+        for result in ({'base': huge, 'rows': [{'wins': 0, 'prob': 1}]},
+                       {'rows': [{'wins': 0, 'prob': huge}]},
+                       {'rows': [{'wins': 0, 'prob': float('inf')}]},
+                       {'rows': [{'wins': float('inf'), 'prob': 1}]},
+                       {'rows': [{'wins': 0, 'prob': 1}], 'min_wins': huge},
+                       {'rows': [{'wins': 0, 'prob': True}]}):
+            try:
+                code = self.saved(result=result).status_code
+            except (TypeError, ValueError, OverflowError):
+                continue  # 클라이언트가 직렬화조차 못 하는 값
+            self.assertEqual(code, 400, result)

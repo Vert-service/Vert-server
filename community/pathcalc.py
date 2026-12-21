@@ -1,5 +1,5 @@
 """경로 계산기: 응원팀이 다음 N경기에서 몇 승을 해야 목표 확률에 닿는지 계산한다."""
-from django.db.models import Q
+from django.db.models import F, Q
 
 from matches.models import Match
 from matches.names import team_ko
@@ -23,7 +23,7 @@ def compute(league, team, goal, target, games):
     pick = GOALS[goal]
     upcoming = list(Match.objects.filter(league=league, played=False).exclude(status='cancelled')
                     .filter(Q(home=team) | Q(away=team)).select_related('home', 'away')
-                    .order_by('round', 'id')[:games])
+                    .order_by(F('kickoff').asc(nulls_last=True), 'round', 'id')[:games])  # 킥오프가 없으면 라운드 순
 
     def prob(overrides):
         return next(pick(r) for r in _run(league, overrides, [], SIMS, seed=SEED) if r['id'] == team.id)

@@ -97,3 +97,43 @@ class DefaultAlertTests(TestCase):
         res = self.client.post(url, {'match': m.id, 'pick': 'A'}, content_type='application/json', headers=H)
         self.assertEqual(res.status_code, 400)
 
+
+
+class PushTests(TestCase):
+    def test_notification_triggers_push(self):
+        from unittest import mock
+
+        from community.models import DeviceToken, Notification
+        user = AppUser.objects.create(device_id='push-device-0001')
+        DeviceToken.objects.create(user=user, token='tok-1', platform='ios')
+        with mock.patch('community.push.send_push') as sp, \
+                self.captureOnCommitCallbacks(execute=True):
+            Notification.objects.create(user=user, title='제목', body='내용')
+        sp.assert_called_once_with(user, '제목', '내용')
+
+    def test_push_noop_without_credentials(self):
+        from unittest import mock
+
+        from community.models import DeviceToken
+        from community.push import send_push
+        user = AppUser.objects.create(device_id='push-device-0002')
+        DeviceToken.objects.create(user=user, token='tok-2')
+        # 개발자 PC 의 Firebase 설정과 무관하게 '미설정' 상태로 고정
+        with self.settings(FIREBASE_CREDENTIALS=''), mock.patch('community.push._ready', None):
+            self.assertEqual(send_push(user, 't', 'b'), 0)
+
+    def test_push_swallows_db_errors_and_batches(self):
+        from unittest import mock
+
+        from community import push
+        from community.models import DeviceToken
+        user = AppUser.objects.create(device_id='push-device-0003')
+        with mock.patch('community.models.DeviceToken.objects') as qs:
+            qs.filter.side_effect = RuntimeError('db down')
+            self.assertEqual(push.send_push(user, 't', 'b'), 0)
+        DeviceToken.objects.bulk_create([DeviceToken(user=user, token=f't{i}') for i in range(1001)])
+        fake = mock.Mock(success_count=1, responses=[])
+        with mock.patch('community.push._init', return_value=True), \
+                mock.patch('firebase_admin.messaging.send_each_for_multicast', return_value=fake) as send:
+            push.send_push(user, 't', 'b')
+        self.assertEqual([len(c.args[0].tokens) for c in send.call_args_list], [500, 500, 1])

@@ -172,6 +172,9 @@ SOLAPI_API_SECRET = os.getenv('SOLAPI_API_SECRET', '')
 SOLAPI_SENDER = os.getenv('SOLAPI_SENDER', '').replace('-', '')  # 솔라피에 등록한 발신번호
 
 # 실제 순위·일정 (https://www.football-data.org 무료 키)
+# FCM 푸시: 서비스 계정 JSON 경로 (없으면 푸시 비활성)
+FIREBASE_CREDENTIALS = os.getenv('FIREBASE_CREDENTIALS', '')
+
 FOOTBALL_DATA_API_KEY = os.getenv('FOOTBALL_DATA_API_KEY', '')
 
 CORS_ALLOW_ALL_ORIGINS = DEBUG

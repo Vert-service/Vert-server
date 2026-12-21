@@ -238,6 +238,9 @@ def login(request):
 def logout(request):
     account_from_request(request, required=True)
     AuthToken.objects.filter(digest=digest(request.headers['Authorization'][6:])).delete()
+    # 로그아웃한 기기로 이전 계정의 푸시가 가지 않도록 토큰 연결을 끊는다
+    from community.models import DeviceToken
+    DeviceToken.objects.filter(user__device_id=request.headers.get('X-Device-Id', '')).delete()
     return Response({'ok': True})
 
 

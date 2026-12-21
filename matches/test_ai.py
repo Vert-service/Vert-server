@@ -35,6 +35,12 @@ class AiRewriteTests(SimpleTestCase):
         with mock.patch('urllib.request.urlopen', return_value=_res('리버풀 우승 확률이 5%p 올랐습니다.')):
             self.assertIsNone(ai.rewrite(DRAFT))
 
+    def test_rejects_extra_or_partial_numbers(self):
+        for bad in ('12분 리버풀 1-0, 우승 확률이 13.4%p 상승했습니다.',
+                    '12분 리버풀 1-0, 우승 확률이 3.4%p 상승했고 2위로 올랐습니다.'):
+            with mock.patch('urllib.request.urlopen', return_value=_res(bad)):
+                self.assertIsNone(ai.rewrite(DRAFT))
+
     def test_rejects_too_long(self):
-        with mock.patch('urllib.request.urlopen', return_value=_res('12 1 0 3.4 ' + '가' * 500)):
+        with mock.patch('urllib.request.urlopen', return_value=_res('12분 1-0 3.4%p ' + '가' * 500)):
             self.assertIsNone(ai.rewrite(DRAFT))

@@ -6,6 +6,7 @@
 import json
 import logging
 import re
+from collections import Counter
 import ssl
 import urllib.request
 
@@ -25,7 +26,7 @@ _CTX = ssl.create_default_context(cafile=certifi.where())  # 맥 파이썬의 �
 
 
 def _numbers(text):
-    return re.findall(r'\d+(?:\.\d+)?', text)
+    return Counter(re.findall(r'\d+(?:\.\d+)?', text))
 
 
 def rewrite(draft):
@@ -48,7 +49,7 @@ def rewrite(draft):
     except Exception as e:  # 네트워크·한도·형식 오류 모두 초안으로 대체
         log.warning('AI 브리핑 실패: %s', type(e).__name__)
         return None
-    # 초안의 숫자가 모두 남아 있고 길이가 적당할 때만 채택
-    if not text or len(text) > MAX_LEN or any(n not in text for n in _numbers(draft)):
+    # 숫자 토큰이 초안과 정확히 같고(누락·변경·추가 없음) 길이가 적당할 때만 채택
+    if not text or len(text) > MAX_LEN or _numbers(text) != _numbers(draft):
         return None
     return text

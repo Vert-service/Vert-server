@@ -105,6 +105,14 @@ class AuthTests(TestCase):
         self.assertEqual(self.post('logout', {}, headers=auth).status_code, 200)
         self.assertEqual(self.client.get('/api/auth/me/', headers=auth).status_code, 403)
 
+    def test_logout_revokes_push_tokens(self):
+        from community.models import AppUser, DeviceToken
+        headers = self._join()
+        user = AppUser.objects.create(device_id=D['X-Device-Id'])
+        DeviceToken.objects.create(user=user, token='tok-logout')
+        self.assertEqual(self.post('logout', {}, headers=headers).status_code, 200)
+        self.assertFalse(DeviceToken.objects.filter(token='tok-logout').exists())
+
     def _join(self):
         code = self._code('a@example.com')
         token = self.post('email/verify', {'email': 'a@example.com', 'code': code}).json()['verification_token']

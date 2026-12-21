@@ -15,4 +15,4 @@ class CommunityConfig(AppConfig):
             if created:
                 transaction.on_commit(lambda: push.send_push(instance.user, instance.title, instance.body))
 
-        post_save.connect(push_on_create, sender=Notification, dispatch_uid='notification_push')
+        post_save.connect(push_on_create, sender=Notification, dispatch_uid='notification_push', weak=False)

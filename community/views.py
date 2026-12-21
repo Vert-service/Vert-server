@@ -89,7 +89,7 @@ def crowd(request, league_id):
 
 @api_view(['GET'])
 def overconfidence(request, league_id):
-    """김칫국 지수: 팬들이 자기 팀 우승 확률을 AI 대비 얼마나 높게 보는지(%p)."""
+    """하입 지수: 팬들이 자기 팀 우승 확률을 AI 대비 얼마나 높게 보는지(%p)."""
     league = League.objects.get(pk=league_id)
     ai = {r['id']: r['title'] for r in _run(league, {}, [], 5000, seed=7)}
     gaps = defaultdict(list)
@@ -230,7 +230,7 @@ def _points_json(user):
         'checked_in': user.last_checkin == points.today(), 'badge': user.badge,
         'rules': [f'출석 {points.CHECKIN}P (매일)', f'{points.STREAK_DAYS}일 연속 출석 +{points.STREAK_BONUS}P',
                   f'경기 예측 적중 {points.HIT_REWARD}P', '우승 예측 적중 시 배당 지급', '플러스 1.5배 · 프로 2배 적립'],
-        'shop': [{'key': k, 'name': v['name'], 'cost': v['cost'], 'owned': v.get('badge') in user.badges}
+        'shop': [{'key': k, 'name': v['name'], 'cost': v['cost'], 'owned': False}
                  for k, v in points.SHOP.items()],
         'history': [{'amount': x.amount, 'reason': x.reason, 'created': x.created.isoformat()}
                     for x in user.point_logs.all()[:20]],

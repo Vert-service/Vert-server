@@ -93,5 +93,5 @@ def apply_event(match, kind, minute, team_id=None):
         from community.services import notify_match_result  # 순환 참조 방지
         baseline = pre_match_snapshot(match)  # 종료 직전이 아니라 킥오프 시점 기준으로 비교한다
         notify_match_result(match, {team: row['title'] for team, row in after.items()},
-                            change=(baseline, after) if baseline else None)
+                            change=(baseline, after) if baseline else None, rows=after)
     return event

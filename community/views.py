@@ -13,7 +13,7 @@ from matches.models import League, Match, Team
 from matches.names import team_ko
 from matches.views import _run
 
-from . import membership, pathcalc, points, ranking
+from . import membership, pathcalc, points, ranking, services
 from .models import AlertRule, AppUser, DeviceToken, MatchPrediction, Notification, PathRun, Prediction, SavedPath
 from .services import check_alerts, get_user, user_json
 
@@ -122,6 +122,9 @@ def alert_rules(request):
     user = get_user(request)
     if request.method == 'POST':
         d = request.data
+        if d.get('kind') in services.PROB_KINDS:
+            _add_prob_rule(user, d)
+            return Response(_rules_json(user))
         if d.get('kind') not in ('title_over', 'upset_kickoff'):
             return Response({'detail': 'invalid kind'}, status=400)
         league = League.objects.get(pk=d['league'])
@@ -134,9 +137,30 @@ def alert_rules(request):
                                      threshold=float(d['threshold']))
     if request.method == 'DELETE':
         AlertRule.objects.filter(user=user, pk=request.query_params.get('id')).delete()
-    return Response([{'id': r.id, 'kind': r.kind, 'team': r.team.name if r.team else None,
-                      'team_ko': team_ko(r.team.name) if r.team else None,
-                      'threshold': r.threshold} for r in user.rules.select_related('team')])
+    return Response(_rules_json(user))
+
+
+def _rules_json(user):
+    return [{'id': r.id, 'kind': r.kind, 'team': r.team.name if r.team else None,
+             'team_ko': team_ko(r.team.name) if r.team else None,
+             'threshold': r.threshold} for r in user.rules.select_related('team')]
+
+
+def _add_prob_rule(user, d):
+    """확률 조건 알림(우승·4강·강등 확률이 기준 이상/이하)을 만든다. 이미 조건을 만족하면 조용히 시작한다."""
+    if not isinstance(d, dict):
+        raise ValidationError('JSON 객체여야 합니다')
+    league = get_object_or_404(League, pk=_int_field(d, 'league', 1, 2**31 - 1))
+    team = get_object_or_404(Team, pk=_int_field(d, 'team', 1, 2**31 - 1), league=league)
+    threshold = _int_field(d, 'threshold', 1, 99)
+    row = services.league_rows(league)[team.id]  # 느려서 잠금 밖에서 계산
+    with transaction.atomic():
+        user = points.lock(user)
+        membership.require(user, 'prob_alerts', user.rules.filter(kind__in=services.PROB_KINDS).count() + 1,
+                           '확률 조건 알림은')
+        rule = AlertRule(user=user, league=league, team=team, kind=d['kind'], threshold=threshold)
+        rule.last_fired_key = 'on' if services.prob_rule_state(rule, row)[1] else ''
+        rule.save()
 
 
 @api_view(['GET', 'POST'])

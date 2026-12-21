@@ -6,9 +6,14 @@ from django.db import transaction
 
 from community.services import notify_match_result
 from matches import sync
-from matches.models import League
+from matches.models import League, Match
 from matches.providers import football_data
 from matches.views import _run
+
+
+def _rows(league):
+    return {r['id']: {'title': r['title'], 'top': r['top'], 'relegation': r['relegation']}
+            for r in _run(league, {}, [], 3000, seed=7)}
 
 
 class Command(BaseCommand):
@@ -33,11 +38,19 @@ class Command(BaseCommand):
                 data = football_data.fetch(league.code, key)
                 # 정산이 실패하면 경기 상태도 되돌려, 다음 실행에서 다시 처리한다
                 with transaction.atomic():
+                    # 새로 끝난 경기가 있을 때만 경기 전 확률을 계산한다 (시뮬레이션 비용)
+                    open_ids = set(Match.objects.filter(league=league).exclude(status='finished')
+                                   .values_list('external_id', flat=True))
+                    before = _rows(league) if any(
+                        m['status'] == 'finished' and m['id'] in open_ids for m in data['matches']) else None
                     finished = sync.apply(league, data)
                     if finished:
-                        probs = {r['id']: r['title'] for r in _run(league, {}, [], 3000, seed=7)}
+                        after = _rows(league)
+                        probs = {t: row['title'] for t, row in after.items()}
+                        # 한 번에 여러 경기가 끝나면 변동은 묶음 기준이다
+                        change = (before, after) if before else None
                         for match in finished:
-                            notify_match_result(match, probs)
+                            notify_match_result(match, probs, change=change)
             except Exception as e:  # 한 리그의 실패가 반복 실행을 멈추지 않게 한다
                 league.refresh_from_db()
                 self.stderr.write(f'{league.code}: 반영 실패 ({e!r})')

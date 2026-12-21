@@ -6,7 +6,8 @@ from django.core.management import call_command
 from django.test import TestCase
 from django.utils import timezone
 
-from community.models import AppUser, MatchPrediction, RankingSnapshot
+from community.models import AppUser, MatchPrediction, Notification, RankingSnapshot
+from community.services import notify_match_result, prob_change_line
 from matches import sync
 from matches.dates import KST
 from matches.models import League, Match, Team
@@ -143,3 +144,26 @@ class SeasonTests(TestCase):
         with patch('django.utils.timezone.now', return_value=noon + timedelta(days=1)):
             self.assertEqual(self.client.get('/api/leaderboard/').json()[0]['points'], 2000)
         self.assertEqual(RankingSnapshot.objects.count(), 2)
+
+    def test_prob_change_line_picks_meaningful_metric(self):
+        row = lambda t, r: {'title': t, 'top': 0, 'relegation': r}
+        change = ({1: row(12.3, 0), 2: row(0.2, 30.0), 3: row(0.0, 0.0)}, {1: row(8.1, 0), 2: row(0.1, 41.5), 3: row(0.0, 0.0)})
+        self.assertEqual(prob_change_line(1, change), '우승 확률 12.3% → 8.1% (-4.2%p)')
+        self.assertEqual(prob_change_line(2, change), '강등 확률 30.0% → 41.5% (+11.5%p)')
+        self.assertEqual(prob_change_line(3, change), '')
+        self.assertEqual(prob_change_line(1, None), '')
+        self.assertEqual(prob_change_line(99, change), '')
+
+    def test_favorite_result_notice_includes_prob_change(self):
+        sync.apply(self.lg, feed('finished', (0, 2)))
+        match = Match.objects.get(league=self.lg)
+        user = self.me()
+        user.favorite_team = match.home
+        user.save()
+        row = lambda t: {'title': t, 'top': 0, 'relegation': 0}
+        change = ({match.home_id: row(20.0)}, {match.home_id: row(11.5)})
+        notify_match_result(match, {match.home_id: 11.5}, change=change)
+        self.assertIn('우승 확률 20.0% → 11.5% (-8.5%p)', Notification.objects.get(user=user, title__endswith='패배').body)
+        Notification.objects.all().delete()
+        notify_match_result(match, {match.home_id: 11.5})  # 변동 정보가 없으면 기존 형식 그대로
+        self.assertNotIn('→', Notification.objects.get(user=user, title__endswith='패배').body)

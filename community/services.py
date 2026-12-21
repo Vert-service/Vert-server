@@ -71,7 +71,7 @@ def settle(league, champion_team, top_team_ids):
         mult = min(20.0, 100 / max(p.ai_prob, 2.0))
         p.payout = round(p.stake * (mult - 1)) if p.correct else -p.stake
         p.settled = True
-        p.save()
+        p.save(update_fields=['correct', 'payout', 'settled'])  # 정산은 예측을 바꾼 것이 아니므로 updated 는 그대로
         points.add(p.user, p.payout, '우승 예측 정산')
 
 

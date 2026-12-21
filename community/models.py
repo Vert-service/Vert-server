@@ -39,6 +39,7 @@ class Prediction(models.Model):
     correct = models.BooleanField(null=True)
     payout = models.IntegerField(default=0)
     created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)  # 마지막으로 값을 바꾼 시각 (인증 카드에 표시)
 
     class Meta:
         unique_together = ('user', 'league', 'team', 'kind')

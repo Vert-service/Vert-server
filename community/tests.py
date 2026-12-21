@@ -1,7 +1,10 @@
 import os
+from datetime import timedelta
+from unittest.mock import patch
 
 from django.core.management import call_command
 from django.test import TestCase
+from django.utils import timezone
 
 from community.models import AppUser
 from matches.models import League, Match, Team
@@ -43,6 +46,34 @@ class CommunityTests(TestCase):
         self.assertTrue(c['headline'])
         o = self.client.get(f'/api/leagues/{self.lg.id}/overconfidence/').json()
         self.assertTrue(all(row['index'] > 0 for row in o))
+
+    def test_prediction_timestamps_for_proof_card(self):
+        url = f'/api/leagues/{self.lg.id}/predictions/'
+        body = {'team': self.ars.id, 'kind': 'champion', 'confidence': 40, 'stake': 100}
+        t0 = timezone.now()
+        with patch('django.utils.timezone.now', return_value=t0):
+            self.post(url, body)
+        first = self.client.get(url, headers=H).json()[0]
+        self.assertEqual((first['created'], first['updated'], first['edited']), (first['created'], first['created'], False))
+
+        with patch('django.utils.timezone.now', return_value=t0 + timedelta(hours=1)):
+            self.post(url, body)  # 같은 값은 그대로 둔다
+        same = self.client.get(url, headers=H).json()[0]
+        self.assertEqual((same['updated'], same['ai_prob']), (first['updated'], first['ai_prob']))
+
+        with patch('django.utils.timezone.now', return_value=t0 + timedelta(hours=2)):
+            self.post(url, {**body, 'confidence': 60})
+        edited = self.client.get(url, headers=H).json()[0]
+        self.assertEqual(edited['created'], first['created'])
+        self.assertGreater(edited['updated'], first['updated'])
+        self.assertTrue(edited['edited'])
+        self.assertEqual(edited['confidence'], 60)
+
+        with patch('django.utils.timezone.now', return_value=t0 + timedelta(days=5)):
+            call_command('settle_season', 'EPL', 'ARS', verbosity=0)
+        settled = self.client.get(url, headers=H).json()[0]
+        self.assertTrue(settled['settled'])
+        self.assertEqual(settled['updated'], edited['updated'])  # 정산은 예측을 바꾼 것이 아니다
 
     def test_alert_title_over(self):
         self.client.patch('/api/me/', {'favorite_team_id': self.ars.id}, content_type='application/json', headers=H)

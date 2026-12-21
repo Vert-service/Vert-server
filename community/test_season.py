@@ -9,6 +9,7 @@ from django.utils import timezone
 from community.models import AppUser, MatchPrediction, Notification, RankingSnapshot
 from community.services import notify_match_result, prob_change_line
 from matches import sync
+from matches.live import apply_event, pre_match_snapshot
 from matches.dates import KST
 from matches.models import League, Match, Team
 
@@ -167,3 +168,15 @@ class SeasonTests(TestCase):
         Notification.objects.all().delete()
         notify_match_result(match, {match.home_id: 11.5})  # 변동 정보가 없으면 기존 형식 그대로
         self.assertNotIn('→', Notification.objects.get(user=user, title__endswith='패배').body)
+
+    def test_live_result_compares_with_kickoff_baseline(self):
+        match = Match.objects.filter(league=self.lg, played=False).first()
+        self.assertIsNone(pre_match_snapshot(match))
+        with patch('community.services.notify_match_result') as notify:
+            apply_event(match, 'kickoff', 0)
+            baseline = pre_match_snapshot(match)
+            self.assertTrue(baseline and all(isinstance(t, int) for t in baseline))
+            apply_event(match, 'goal', 10, match.home_id)
+            apply_event(match, 'fulltime', 90)
+        change = notify.call_args.kwargs['change']
+        self.assertEqual(change[0], baseline)  # 종료 직전 스냅샷이 아니라 킥오프 시점

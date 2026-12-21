@@ -47,8 +47,8 @@ class Command(BaseCommand):
                     if finished:
                         after = _rows(league)
                         probs = {t: row['title'] for t, row in after.items()}
-                        # 한 번에 여러 경기가 끝나면 변동은 묶음 기준이다
-                        change = (before, after) if before else None
+                        # 여러 경기가 한 번에 끝나면 경기별 변동을 알 수 없으므로 확률 변동은 생략한다
+                        change = (before, after) if before and len(finished) == 1 else None
                         for match in finished:
                             notify_match_result(match, probs, change=change)
             except Exception as e:  # 한 리그의 실패가 반복 실행을 멈추지 않게 한다

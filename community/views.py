@@ -47,6 +47,8 @@ def predictions(request, league_id):
         with transaction.atomic():
             user = points.lock(user)
             previous = Prediction.objects.filter(user=user, league=league, team=team, kind=kind).first()
+            if previous and previous.settled and (previous.confidence, previous.stake) != (conf, stake):
+                return Response({'detail': '정산이 끝난 예측은 바꿀 수 없어요'}, status=400)
             budget = points.available(user) + (previous.stake if previous and not previous.settled else 0)
             if not (1 <= conf <= 99) or stake < 10 or stake > budget:
                 return Response({'detail': '신뢰도(1~99) 또는 포인트가 올바르지 않습니다'}, status=400)
@@ -63,7 +65,7 @@ def predictions(request, league_id):
                       'confidence': p.confidence, 'stake': p.stake, 'ai_prob': p.ai_prob,
                       'settled': p.settled, 'correct': p.correct, 'payout': p.payout,
                       'created': p.created.isoformat(), 'updated': p.updated.isoformat(),
-                      'edited': (p.updated - p.created).total_seconds() > 1} for p in qs])
+                      'edited': p.updated > p.created} for p in qs])
 
 
 @api_view(['GET'])

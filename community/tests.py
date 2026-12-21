@@ -47,6 +47,28 @@ class CommunityTests(TestCase):
         o = self.client.get(f'/api/leagues/{self.lg.id}/overconfidence/').json()
         self.assertTrue(all(row['index'] > 0 for row in o))
 
+    def test_edit_within_a_second_is_reported_as_edited(self):
+        url = f'/api/leagues/{self.lg.id}/predictions/'
+        body = {'team': self.ars.id, 'kind': 'champion', 'confidence': 40, 'stake': 100}
+        t0 = timezone.now()
+        with patch('django.utils.timezone.now', return_value=t0):
+            self.post(url, body)
+        self.assertFalse(self.client.get(url, headers=H).json()[0]['edited'])
+        with patch('django.utils.timezone.now', return_value=t0 + timedelta(milliseconds=300)):
+            self.post(url, {**body, 'confidence': 41})
+        self.assertTrue(self.client.get(url, headers=H).json()[0]['edited'])
+
+    def test_settled_prediction_cannot_be_changed(self):
+        url = f'/api/leagues/{self.lg.id}/predictions/'
+        body = {'team': self.ars.id, 'kind': 'champion', 'confidence': 40, 'stake': 100}
+        self.post(url, body)
+        call_command('settle_season', 'EPL', 'ARS', verbosity=0)
+        before = self.client.get(url, headers=H).json()[0]
+        self.assertEqual(self.post(url, {**body, 'confidence': 90}).status_code, 400)
+        self.assertEqual(self.post(url, {**body, 'stake': 200}).status_code, 400)
+        self.assertEqual(self.post(url, body).status_code, 200)  # 같은 값은 그대로 허용
+        self.assertEqual(self.client.get(url, headers=H).json()[0], before)
+
     def test_prediction_timestamps_for_proof_card(self):
         url = f'/api/leagues/{self.lg.id}/predictions/'
         body = {'team': self.ars.id, 'kind': 'champion', 'confidence': 40, 'stake': 100}

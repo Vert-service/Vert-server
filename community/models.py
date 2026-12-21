@@ -38,11 +38,24 @@ class Prediction(models.Model):
     settled = models.BooleanField(default=False)
     correct = models.BooleanField(null=True)
     payout = models.IntegerField(default=0)
-    created = models.DateTimeField(auto_now_add=True)
-    updated = models.DateTimeField(auto_now=True)  # 마지막으로 값을 바꾼 시각 (인증 카드에 표시)
+    created = models.DateTimeField(default=timezone.now, editable=False)
+    updated = models.DateTimeField(default=timezone.now, editable=False)  # 마지막으로 예측 값을 바꾼 시각 (인증 카드)
 
     class Meta:
         unique_together = ('user', 'league', 'team', 'kind')
+
+    EDIT_FIELDS = {'confidence', 'stake', 'ai_prob'}
+
+    def save(self, *args, **kwargs):
+        """만들 때는 created 와 updated 를 같은 시각으로, 예측 값을 바꿀 때만 updated 를 올린다 (정산 저장은 제외)."""
+        fields = kwargs.get('update_fields')
+        if self._state.adding:
+            self.created = self.updated = timezone.now()
+        elif fields is None or self.EDIT_FIELDS & set(fields):
+            self.updated = timezone.now()
+            if fields is not None:
+                kwargs['update_fields'] = {*fields, 'updated'}
+        super().save(*args, **kwargs)
 
 
 class AlertRule(models.Model):

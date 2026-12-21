@@ -1,4 +1,5 @@
-"""라이브 이벤트 반영, 확률 스냅샷, AI 브리핑(규칙 기반)."""
+"""라이브 이벤트 반영, 확률 스냅샷, AI 브리핑(규칙 초안 + AI 다듬기)."""
+from . import ai
 from .models import Match, MatchEvent, ProbSnapshot, Team
 from .views import _run
 from .names import team_ko
@@ -13,7 +14,7 @@ def snapshot_data(league):
 
 
 def make_briefing(event, before, after, names):
-    """결과를 해석한 한 단락. (LLM 연동 전 단계: 확률 변동 기반 규칙 생성)"""
+    """결과를 해석한 한 단락. (확률 변동 기반 규칙 초안. AI 키가 있으면 apply_event에서 ai.rewrite로 다듬는다)"""
     def delta(key):
         return {t: round(after[t][key] - before[t][key], 1) for t in after}
 
@@ -78,7 +79,8 @@ def apply_event(match, kind, minute, team_id=None):
     match.save()
     event = MatchEvent.objects.create(match=match, minute=match.minute, kind=kind, team_id=team_id, text=text)
     after = snapshot_data(league)
-    event.briefing = make_briefing(event, before, after, names)
+    draft = make_briefing(event, before, after, names)
+    event.briefing = ai.rewrite(draft) or draft
     event.save()
     ProbSnapshot.objects.create(league=league, event=event, minute=match.minute, data=after)
     if kind == 'fulltime':

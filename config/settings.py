@@ -177,6 +177,11 @@ FIREBASE_CREDENTIALS = os.getenv('FIREBASE_CREDENTIALS', '')
 
 FOOTBALL_DATA_API_KEY = os.getenv('FOOTBALL_DATA_API_KEY', '')
 
+# AI 브리핑 (Google Gemini). 키가 비어 있으면 규칙 기반 문장을 그대로 사용
+AI_API_KEY = os.getenv('AI_API_KEY', '')
+AI_MODEL = os.getenv('AI_MODEL', 'gemini-3.5-flash-lite')
+AI_TIMEOUT = float(os.getenv('AI_TIMEOUT', '8'))
+
 CORS_ALLOW_ALL_ORIGINS = DEBUG
 REST_FRAMEWORK = {'DEFAULT_RENDERER_CLASSES': ['rest_framework.renderers.JSONRenderer']}
 

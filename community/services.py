@@ -119,9 +119,27 @@ def check_title_threshold(user, title_probs):
 RESULT_LABEL = {'H': '홈 승', 'D': '무승부', 'A': '원정 승'}
 
 
+def prob_change_line(team_id, change):
+    """경기 전후 확률 변동 한 줄. 의미 있는 지표(우승 → 강등 순)를 골라 보여 주고, 없으면 빈 문자열."""
+    if not change:
+        return ''
+    before, after = change[0].get(team_id), change[1].get(team_id)
+    if not before or not after:
+        return ''
+    for key, label in (('title', '우승'), ('relegation', '강등')):
+        b, a = before[key], after[key]
+        if max(a, b) >= 1:
+            diff = round(a - b, 1)
+            return f'{label} 확률 {b}% → {a}% ({diff:+.1f}%p)'
+    return ''
+
+
 @transaction.atomic
-def notify_match_result(match, title_probs):
-    """경기 종료 시: 예측 결과, 선호 구단 결과, 우승 확률 돌파 알림."""
+def notify_match_result(match, title_probs, change=None):
+    """경기 종료 시: 예측 결과, 선호 구단 결과, 우승 확률 돌파 알림.
+
+    change: (경기 전 확률, 경기 후 확률). 각각 {팀 id: {title, top, relegation}}. 주면 선호 구단 알림에 확률 변동을 덧붙인다.
+    """
     hg, ag = match.home_goals or 0, match.away_goals or 0
     result = 'H' if hg > ag else 'A' if ag > hg else 'D'
     score = f'{team_ko(match.home.name)} {hg}-{ag} {team_ko(match.away.name)}'
@@ -139,7 +157,9 @@ def notify_match_result(match, title_probs):
     for user in AppUser.objects.filter(alert_favorite=True, favorite_team_id__in=[match.home_id, match.away_id]):
         mine, other = (hg, ag) if user.favorite_team_id == match.home_id else (ag, hg)
         outcome = '승리' if mine > other else '패배' if mine < other else '무승부'
-        Notification.objects.create(user=user, title=f'{team_ko(user.favorite_team.name)} {outcome}', body=score)
+        line = prob_change_line(user.favorite_team_id, change)
+        Notification.objects.create(
+            user=user, title=f'{team_ko(user.favorite_team.name)} {outcome}', body=f'{score}\n{line}' if line else score)
     for user in AppUser.objects.select_related('favorite_team').filter(
             alert_title=True, favorite_team__league=match.league):
         check_title_threshold(user, title_probs)

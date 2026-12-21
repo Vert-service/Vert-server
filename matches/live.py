@@ -13,6 +13,12 @@ def snapshot_data(league):
             for r in _run(league, {}, [], SNAP_N, seed=SNAP_SEED)}
 
 
+def pre_match_snapshot(match):
+    """킥오프 시점의 전 팀 확률 {팀 id: {title, top, relegation}}. 기록이 없으면 None."""
+    snap = ProbSnapshot.objects.filter(event__match=match, event__kind='kickoff').order_by('id').first()
+    return {int(t): row for t, row in snap.data.items()} if snap else None
+
+
 def make_briefing(event, before, after, names):
     """결과를 해석한 한 단락. (확률 변동 기반 규칙 초안. AI 키가 있으면 apply_event에서 ai.rewrite로 다듬는다)"""
     def delta(key):
@@ -85,5 +91,7 @@ def apply_event(match, kind, minute, team_id=None):
     ProbSnapshot.objects.create(league=league, event=event, minute=match.minute, data=after)
     if kind == 'fulltime':
         from community.services import notify_match_result  # 순환 참조 방지
-        notify_match_result(match, {team: row['title'] for team, row in after.items()})
+        baseline = pre_match_snapshot(match)  # 종료 직전이 아니라 킥오프 시점 기준으로 비교한다
+        notify_match_result(match, {team: row['title'] for team, row in after.items()},
+                            change=(baseline, after) if baseline else None)
     return event

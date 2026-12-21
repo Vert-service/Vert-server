@@ -97,3 +97,23 @@ class DefaultAlertTests(TestCase):
         res = self.client.post(url, {'match': m.id, 'pick': 'A'}, content_type='application/json', headers=H)
         self.assertEqual(res.status_code, 400)
 
+
+
+class PushTests(TestCase):
+    def test_notification_triggers_push(self):
+        from unittest import mock
+
+        from community.models import DeviceToken, Notification
+        user = AppUser.objects.create(device_id='push-device-0001')
+        DeviceToken.objects.create(user=user, token='tok-1', platform='ios')
+        with mock.patch('community.push.send_push') as sp, \
+                self.captureOnCommitCallbacks(execute=True):
+            Notification.objects.create(user=user, title='제목', body='내용')
+        sp.assert_called_once_with(user, '제목', '내용')
+
+    def test_push_noop_without_credentials(self):
+        from community.models import DeviceToken
+        from community.push import send_push
+        user = AppUser.objects.create(device_id='push-device-0002')
+        DeviceToken.objects.create(user=user, token='tok-2')
+        self.assertEqual(send_push(user, 't', 'b'), 0)

@@ -7,9 +7,12 @@ RANK = {FREE: 0, PLUS: 1, PRO: 2}
 NAMES = {FREE: '무료', PLUS: '플러스', PRO: '프로'}
 # None 은 무제한
 LIMITS = {
-    FREE: {'match_picks_per_day': 3, 'champion_picks': 1, 'sim_results': 3, 'sim_scenarios': 1, 'upset_alerts': 0, 'point_rate': 1.0},
-    PLUS: {'match_picks_per_day': 10, 'champion_picks': 5, 'sim_results': 15, 'sim_scenarios': None, 'upset_alerts': 3, 'point_rate': 1.5},
-    PRO: {'match_picks_per_day': None, 'champion_picks': None, 'sim_results': None, 'sim_scenarios': None, 'upset_alerts': 10, 'point_rate': 2.0},
+    FREE: {'match_picks_per_day': 3, 'champion_picks': 1, 'sim_results': 3, 'sim_scenarios': 1, 'upset_alerts': 0, 'point_rate': 1.0,
+             'path_runs_per_day': 3, 'saved_paths': 1},
+    PLUS: {'match_picks_per_day': 10, 'champion_picks': 5, 'sim_results': 15, 'sim_scenarios': None, 'upset_alerts': 3, 'point_rate': 1.5,
+            'path_runs_per_day': None, 'saved_paths': 5},
+    PRO: {'match_picks_per_day': None, 'champion_picks': None, 'sim_results': None, 'sim_scenarios': None, 'upset_alerts': 10, 'point_rate': 2.0,
+            'path_runs_per_day': None, 'saved_paths': None},
 }
 
 
@@ -42,6 +45,8 @@ def features(plan):
         f"우승팀 예측 동시에 {many(v['champion_picks'])}",
         f"시뮬레이터 결과 지정 {many(v['sim_results'])}",
         f"시나리오 {many(v['sim_scenarios'])}",
+        '경로 계산기 하루 ' + ('무제한' if v['path_runs_per_day'] is None else f"{v['path_runs_per_day']}회"),
+        f"경로 저장·비교 {many(v['saved_paths'])}",
         f"이변 경기 알림 {v['upset_alerts']}개" if v['upset_alerts'] else '이변 경기 알림 없음',
         f"포인트 적립 {v['point_rate']:g}배",
     ]

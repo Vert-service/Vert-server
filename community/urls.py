@@ -12,6 +12,8 @@ urlpatterns = [
     path('alerts/check/', views.alerts_check),
     path('alerts/preferences/', views.alert_preferences),
     path('leagues/<int:league_id>/match-predictions/', views.match_predictions),
+    path('leagues/<int:league_id>/path/', views.path_calc),
+    path('paths/', views.saved_paths),
     path('notifications/', views.notifications),
     path('devices/', views.register_device),
     path('membership/', views.membership_info),

@@ -2,8 +2,9 @@ from collections import defaultdict
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework.decorators import api_view
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from matches.dates import KST, predict_window
@@ -11,8 +12,8 @@ from matches.models import League, Match, Team
 from matches.names import team_ko
 from matches.views import _run
 
-from . import membership, points, ranking
-from .models import AlertRule, AppUser, DeviceToken, MatchPrediction, Notification, Prediction
+from . import membership, pathcalc, points, ranking
+from .models import AlertRule, AppUser, DeviceToken, MatchPrediction, Notification, PathRun, Prediction, SavedPath
 from .services import check_alerts, get_user, user_json
 
 
@@ -296,3 +297,95 @@ def pro_embed(request, league_id):
     html = (f"<html><body style='font-family:sans-serif;background:#0e1116;color:#f2f4f8'>"
             f"<h4>{league.name} 우승 확률 · Vert</h4><table>{body}</table></body></html>")
     return HttpResponse(html)
+
+
+# ---------- 경로 계산기 ----------
+def _int_field(data, key, low, high):
+    try:
+        value = int(data.get(key))
+    except (TypeError, ValueError):
+        value = None
+    if value is None or not low <= value <= high:
+        raise ValidationError({key: f'{low}~{high} 사이의 정수여야 합니다'})
+    return value
+
+
+def _path_params(data):
+    league = get_object_or_404(League, pk=_int_field(data, 'league', 1, 2**31 - 1))
+    team = get_object_or_404(Team, pk=_int_field(data, 'team', 1, 2**31 - 1), league=league)
+    goal = data.get('goal')
+    if goal not in pathcalc.GOALS:
+        raise ValidationError({'goal': 'title/top/survive 중 하나여야 합니다'})
+    return league, team, goal, _int_field(data, 'target', 1, 99), _int_field(data, 'games', 1, pathcalc.MAX_GAMES)
+
+
+def _today_start():
+    return timezone.now().astimezone(KST).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+@api_view(['POST'])
+def path_calc(request, league_id):
+    """{team, goal: title|top|survive, target: 1~99, games: 1~8} → 승수별 목표 달성 확률."""
+    user = get_user(request)
+    if not isinstance(request.data, dict):
+        raise ValidationError('JSON 객체여야 합니다')
+    league, team, goal, target, games = _path_params({**request.data, 'league': league_id})
+    with transaction.atomic():
+        user = points.lock(user)
+        used = user.path_runs.filter(created__gte=_today_start()).count()
+        membership.require(user, 'path_runs_per_day', used + 1, '하루 경로 계산은')
+        PathRun.objects.create(user=user, league=league, team=team)  # 계산이 실패하면 함께 취소된다
+        result = pathcalc.compute(league, team, goal, target, games)
+    allowed = membership.limit(user, 'path_runs_per_day')
+    return Response({'team': team.id, 'goal': goal, 'target': target, 'games': len(result['matches']),
+                     'remaining': None if allowed is None else max(allowed - used - 1, 0), **result})
+
+
+def _saved_json(p):
+    return {'id': p.id, 'league': p.league_id, 'league_name': p.league.name, 'team': p.team_id,
+            'team_ko': team_ko(p.team.name), 'goal': p.goal, 'target': p.target, 'games': p.games,
+            'result': p.result, 'created': p.created.isoformat()}
+
+
+def _paths_json(user):
+    allowed = membership.limit(user, 'path_runs_per_day')
+    used = user.path_runs.filter(created__gte=_today_start()).count()
+    return {'runs_remaining': None if allowed is None else max(allowed - used, 0),
+            'saved_limit': membership.limit(user, 'saved_paths'),
+            'saved': [_saved_json(p) for p in user.saved_paths.select_related('league', 'team')]}
+
+
+def _clean_result(raw):
+    """저장할 결과의 모양만 확인한다 (개인 비교용이라 값은 그대로 둔다)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get('rows'), list) or not 1 <= len(raw['rows']) <= pathcalc.MAX_GAMES + 1:
+        raise ValidationError({'result': 'rows 가 있는 객체여야 합니다'})
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    rows = []
+    for r in raw['rows']:
+        if not isinstance(r, dict) or not number(r.get('wins')) or not number(r.get('prob')):
+            raise ValidationError({'result': 'rows 는 {wins, prob} 이어야 합니다'})
+        rows.append({'wins': int(r['wins']), 'prob': float(r['prob'])})
+    min_wins = raw.get('min_wins')
+    if min_wins is not None and not number(min_wins):
+        raise ValidationError({'result': 'min_wins 는 숫자여야 합니다'})
+    base = raw.get('base')
+    return {'base': float(base) if number(base) else None,
+            'min_wins': None if min_wins is None else int(min_wins), 'rows': rows}
+
+
+@api_view(['GET', 'POST', 'DELETE'])
+def saved_paths(request):
+    user = get_user(request)
+    if request.method == 'POST':
+        if not isinstance(request.data, dict):
+            raise ValidationError('JSON 객체여야 합니다')
+        league, team, goal, target, games = _path_params(request.data)
+        result = _clean_result(request.data.get('result'))
+        with transaction.atomic():
+            user = points.lock(user)
+            membership.require(user, 'saved_paths', user.saved_paths.count() + 1, '저장한 경로는')
+            SavedPath.objects.create(user=user, league=league, team=team, goal=goal, target=target,
+                                     games=games, result=result)
+    if request.method == 'DELETE':
+        SavedPath.objects.filter(user=user, pk=request.query_params.get('id')).delete()
+    return Response(_paths_json(user))

@@ -48,6 +48,7 @@ class Match(models.Model):
     away_mult = models.FloatField(default=1.0)
     kickoff = models.DateTimeField(null=True, blank=True)
     external_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    briefed_at = models.DateTimeField(null=True, blank=True)  # 킥오프 전 브리핑을 보낸 시각 (중복 발송 방지)
 
     class Meta:
         ordering = ['round', 'id']

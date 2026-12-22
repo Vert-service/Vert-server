@@ -8,11 +8,14 @@ NAMES = {FREE: '무료', PLUS: '플러스', PRO: '프로'}
 # None 은 무제한
 LIMITS = {
     FREE: {'match_picks_per_day': 3, 'champion_picks': 1, 'sim_results': 3, 'sim_scenarios': 1, 'upset_alerts': 0, 'point_rate': 1.0,
-             'path_runs_per_day': 3, 'saved_paths': 1, 'prob_alerts': 1, 'timeline_rounds': 5},
+             'path_runs_per_day': 3, 'saved_paths': 1, 'prob_alerts': 1, 'timeline_rounds': 5,
+            'kickoff_briefing': False},
     PLUS: {'match_picks_per_day': 10, 'champion_picks': 5, 'sim_results': 15, 'sim_scenarios': None, 'upset_alerts': 3, 'point_rate': 1.5,
-            'path_runs_per_day': None, 'saved_paths': 5, 'prob_alerts': 5, 'timeline_rounds': None},
+            'path_runs_per_day': None, 'saved_paths': 5, 'prob_alerts': 5, 'timeline_rounds': None,
+            'kickoff_briefing': True},
     PRO: {'match_picks_per_day': None, 'champion_picks': None, 'sim_results': None, 'sim_scenarios': None, 'upset_alerts': 10, 'point_rate': 2.0,
-            'path_runs_per_day': None, 'saved_paths': None, 'prob_alerts': 20, 'timeline_rounds': None},
+            'path_runs_per_day': None, 'saved_paths': None, 'prob_alerts': 20, 'timeline_rounds': None,
+            'kickoff_briefing': True},
 }
 
 
@@ -61,6 +64,7 @@ def features(plan):
         f"경로 저장·비교 {many(v['saved_paths'])}",
         f"확률 조건 알림 {many(v['prob_alerts'])}",
         '확률 타임라인 ' + ('시즌 전체' if v['timeline_rounds'] is None else f"최근 {v['timeline_rounds']}라운드"),
+        '내 팀 킥오프 전 브리핑' + ('' if v['kickoff_briefing'] else ' 없음'),
         f"이변 경기 알림 {v['upset_alerts']}개" if v['upset_alerts'] else '이변 경기 알림 없음',
         f"포인트 적립 {v['point_rate']:g}배",
     ]

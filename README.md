@@ -28,7 +28,8 @@ cp .env.example .env          # DB 기본값은 MySQL (테스트용으로만 DB_
 1. https://www.football-data.org 에서 무료 키를 발급받아 `.env` 의 `FOOTBALL_DATA_API_KEY` 에 입력
 2. `.venv/bin/python manage.py sync_football --loop 10` (EPL·라리가·분데스·세리에A, K리그는 데모 데이터)
 3. 데모 경기 날짜가 지나면 `.venv/bin/python manage.py refresh_demo_dates`
-4. 랭킹은 낮 12시(KST) 기준. 정각에 만들려면 cron 에 등록 (경로는 설치 위치에 맞게)
+4. 킥오프 전 브리핑(플러스·프로)은 경기 1시간 안쪽에 한 번 보냅니다. `manage.py send_briefings --loop 10` 으로 띄우거나 cron 에 10분 간격으로 등록
+5. 랭킹은 낮 12시(KST) 기준. 정각에 만들려면 cron 에 등록 (경로는 설치 위치에 맞게)
    ```
    CRON_TZ=Asia/Seoul
    0 12 * * * cd /절대경로/Vert-server && /절대경로/Vert-server/.venv/bin/python manage.py refresh_ranking

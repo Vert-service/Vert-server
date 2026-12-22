@@ -117,7 +117,17 @@ class CommunityTests(TestCase):
         self.assertEqual(r.json()['simulations'], 20000)
         embed = self.client.get(f'/api/pro/embed/{self.lg.id}/?key={key}')
         self.assertEqual(embed.status_code, 200)
-        self.assertNotIn('X-Frame-Options', embed.headers)
+        self.assertEqual(embed.headers['X-Frame-Options'], 'DENY')  # API 키 주소는 iframe 에 못 넣는다
+        widget_key = self.client.get('/api/membership/', headers=H).json()['widget_key']
+        self.assertEqual(self.client.get('/api/membership/', headers=H).json()['widget_key'], widget_key)
+        public = self.client.get(f'/api/pro/embed/{self.lg.id}/?key={widget_key}')
+        self.assertEqual(public.status_code, 200)
+        self.assertNotIn('X-Frame-Options', public.headers)
+        self.assertNotIn(key, public.content.decode())
+        r = self.post(f'/api/pro/leagues/{self.lg.id}/simulate/', {}, headers={'X-Api-Key': widget_key})
+        self.assertEqual(r.status_code, 403)
+        AppUser.objects.filter(device_id='test-device-0001').update(plan='free')
+        self.assertEqual(self.client.get(f'/api/pro/embed/{self.lg.id}/?key={widget_key}').status_code, 403)
 
 
 class DefaultAlertTests(TestCase):

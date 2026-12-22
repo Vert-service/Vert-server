@@ -258,12 +258,21 @@ def match_predictions(request, league_id):
 def membership_info(request):
     user = get_user(request)
     plan = membership.plan_of(user)
+    if plan == membership.PRO and not user.widget_key:
+        _issue_widget_key(user)
     return Response({
         'plan': plan, 'expires': user.plan_expires.isoformat() if plan != membership.FREE and user.plan_expires else None,
         'api_key': user.api_key if plan == membership.PRO else None,
+        'widget_key': user.widget_key if plan == membership.PRO else None,
         'creator': _creator_json(user),
         'tiers': [{'key': k, 'name': membership.NAMES[k], 'features': membership.features(k)} for k in membership.RANK],
     })
+
+
+def _issue_widget_key(user):
+    # 동시에 처음 조회해도 키가 하나만 정해지게, 비어 있을 때만 쓰고 다시 읽는다
+    AppUser.objects.filter(pk=user.pk, widget_key='').update(widget_key=services.new_widget_key())
+    user.refresh_from_db(fields=['widget_key'])
 
 
 def _creator_json(user):
@@ -325,10 +334,14 @@ def point_redeem(request):
 
 
 # ---------- Pro ----------
+def _has_pro_access(user):
+    return bool(user) and (membership.plan_of(user) == membership.PRO or membership.creator_active(user))
+
+
 def _pro_user(request):
     key = request.headers.get('X-Api-Key') or request.query_params.get('key', '')
     user = AppUser.objects.filter(api_key=key).first() if key else None
-    if not user or (membership.plan_of(user) != membership.PRO and not membership.creator_active(user)):
+    if not _has_pro_access(user):
         raise PermissionDenied('유효한 Pro API 키가 필요합니다')
     return user
 
@@ -353,21 +366,27 @@ def pro_simulate(request, league_id):
     return Response({'simulations': n, 'teams': rows})
 
 
-@xframe_options_exempt  # iframe 용 화면이라 다른 사이트에서 열 수 있어야 한다
 @api_view(['GET'])
 def pro_embed(request, league_id):
-    """임베드 위젯 (iframe용 HTML)."""
-    from django.http import HttpResponse
-    _pro_user(request)
+    """임베드 위젯 HTML. 다른 사이트의 iframe 에는 ?key=위젯키 로만 넣을 수 있다.
+
+    API 키는 전처럼 직접 열 수 있지만 iframe 은 막아, 공개 페이지에 노출되지 않게 한다.
+    """
+    key = request.query_params.get('key', '')
+    owner = AppUser.objects.filter(widget_key=key).first() if key else None
+    public = _has_pro_access(owner)
+    if not public:
+        _pro_user(request)
     league = League.objects.get(pk=league_id)
-    rows = _run(league, {}, [], 10000, seed=7)
-    rows.sort(key=lambda r: -r['title'])
+    rows = _widget_rows(league)
     body = ''.join(
         f"<tr><td>{r['name']}</td><td><div style='background:#2ee6a6;height:8px;width:{max(r['title'], 0.5) * 2}px'></div></td>"
         f"<td>{r['title']}%</td></tr>" for r in rows[:8])
     html = (f"<html><body style='font-family:sans-serif;background:#0e1116;color:#f2f4f8'>"
             f"<h4>{league.name} 우승 확률 · Vert</h4><table>{body}</table></body></html>")
-    return HttpResponse(html)
+    response = HttpResponse(html)
+    response.xframe_options_exempt = public
+    return response
 
 
 # ---------- 크리에이터 위젯 ----------

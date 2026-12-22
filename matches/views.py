@@ -272,3 +272,17 @@ def timeline_commentary(request, league_id, round_no):
                     draft, text = current, None
     return Response({'round': round_no, 'commentary': text or draft, 'ai': bool(text)})
 
+
+
+# ---------- 응원 가이드 ----------
+from . import rooting  # noqa: E402
+
+
+@api_view(['GET'])
+def rooting_guide(request, league_id):
+    """?team=id → 다음 라운드의 다른 경기에서 응원할 결과."""
+    league = get_object_or_404(League, pk=league_id)
+    if 'team' not in request.query_params:
+        raise ValidationError({'team': '필수 항목입니다'})
+    team = get_object_or_404(Team, pk=_int(request.query_params['team'], 'team'), league=league)
+    return Response(rooting.guide(league, team))

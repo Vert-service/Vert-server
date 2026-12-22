@@ -9,8 +9,10 @@ from . import engine
 from .models import Match, Team
 from .names import team_ko
 
-SIMS = 3000
-SEED = 7  # 경기별 난수가 고정돼, 결과를 지정한 경기의 영향만 남는다
+# 확률 화면(views.probabilities)과 횟수·시드를 맞춰야 내 팀 카드의 확률과 기준값이 같다.
+# 시드를 고정하면 경기별 난수가 같아, 결과를 지정한 경기의 영향만 남는다.
+SIMS = 10000
+SEED = 7
 MIN_SWING = 0.1
 CACHE_SECONDS = 300
 LABELS = {'title': '우승', 'top': '4강', 'relegation': '강등'}

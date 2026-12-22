@@ -41,6 +41,11 @@ class RootingTests(TestCase):
         self.assertGreater(d['matches'][0]['delta'], 0)
         self.assertGreater(d['matches'][0]['swing'], 0)
 
+    def test_base_matches_probability_screen(self):
+        rows = self.client.get(f'/api/leagues/{self.lg.id}/probabilities/').json()
+        mine = next(r for r in rows if r['id'] == self.me.id)
+        self.assertEqual(self.get(f'?team={self.me.id}').json()['base'], mine['title'])
+
     def test_focus_metric_follows_table_position(self):
         row = lambda title, top, rel: {'title': title, 'top': top, 'relegation': rel}
         self.assertEqual(rooting.focus_metric(row(40, 90, 0)), 'title')

@@ -90,3 +90,19 @@ class ProbSnapshot(models.Model):
 
     class Meta:
         ordering = ['id']
+
+
+class TimelinePoint(models.Model):
+    """라운드가 끝난 시점의 전 팀 확률 (시즌 타임라인)."""
+    league = models.ForeignKey(League, on_delete=models.CASCADE, related_name='timeline')
+    season = models.CharField(max_length=9)
+    round = models.PositiveSmallIntegerField()
+    data = models.JSONField()  # {team_id: {title, top, relegation}}
+    estimated = models.BooleanField(default=False)  # 나중에 되돌려 계산한 값 (당시 예측이 아님)
+    ai_text = models.JSONField(default=dict, blank=True)  # {team_id: AI 가 다듬은 해설}
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['round']
+        unique_together = ('league', 'season', 'round')
+

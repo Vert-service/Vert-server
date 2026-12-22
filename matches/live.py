@@ -1,6 +1,7 @@
 """라이브 이벤트 반영, 확률 스냅샷, AI 브리핑(규칙 초안 + AI 다듬기)."""
 from . import ai
 from .models import Match, MatchEvent, ProbSnapshot, Team
+from .timeline import record_safely
 from .views import _run
 from .names import team_ko
 
@@ -94,4 +95,5 @@ def apply_event(match, kind, minute, team_id=None):
         baseline = pre_match_snapshot(match)  # 종료 직전이 아니라 킥오프 시점 기준으로 비교한다
         notify_match_result(match, {team: row['title'] for team, row in after.items()},
                             change=(baseline, after) if baseline else None, rows=after)
+        record_safely(league)
     return event

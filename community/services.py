@@ -1,3 +1,4 @@
+import logging
 import math
 import random
 import secrets
@@ -11,7 +12,9 @@ from matches.names import team_ko
 from matches.views import _run
 
 from . import membership, points
-from .models import AppUser, MatchPrediction, Notification, Prediction
+from .models import AlertRule, AppUser, MatchPrediction, Notification, Prediction
+
+log = logging.getLogger(__name__)
 
 TIERS = [(70, '인간 옵타'), (50, '축구 도사'), (30, '평범한 팬'), (0, '축알못')]
 
@@ -134,8 +137,66 @@ def prob_change_line(team_id, change):
     return ''
 
 
+# kind 는 20자 이하여야 해서 강등은 rel 로 줄여 쓴다: prob_<title|top|rel>_<over|under>
+PROB_METRICS = {'title': ('title', '우승'), 'top': ('top', '4강'), 'rel': ('relegation', '강등')}
+PROB_KINDS = tuple(f'prob_{m}_{d}' for m in PROB_METRICS for d in ('over', 'under'))
+
+
+def league_rows(league):
+    """리그 전 팀의 {팀 id: {title, top, relegation}}."""
+    return {r['id']: {'title': r['title'], 'top': r['top'], 'relegation': r['relegation']}
+            for r in _run(league, {}, [], 3000, seed=7)}
+
+
+def prob_rule_state(rule, row):
+    """(현재 값, 조건 충족 여부). kind 는 prob_<지표>_<over|under>."""
+    _, metric, direction = rule.kind.split('_')
+    cur = row[PROB_METRICS[metric][0]]
+    return cur, (cur >= rule.threshold if direction == 'over' else cur <= rule.threshold)
+
+
+@transaction.atomic  # 상태 변경과 알림 저장은 함께 반영되거나 함께 취소된다
+def fire_prob_rule(rule, row):
+    """조건을 새로 만족한 순간에만 알린다. 조건이 풀렸다가 다시 만족하면 다시 알린다."""
+    cur, met = prob_rule_state(rule, row)
+    key = 'on' if met else ''
+    # 바뀐 것이 없으면 DB 를 건드리지 않는다. 오래 걸린 평가가 그 사이 저장된 'on' 을 지워 다시 알리게 되는 것을 막는다
+    if rule.last_fired_key == key:
+        return None
+    # 수동 확인과 경기 종료 평가가 겹칠 수 있어, 읽어 둔 값이 아니라 DB 에서 상태를 바꾼 쪽만 알린다
+    if not AlertRule.objects.filter(pk=rule.pk).exclude(last_fired_key=key).update(last_fired_key=key):
+        return None
+    rule.last_fired_key = key
+    if not met:
+        return None
+    _, metric, direction = rule.kind.split('_')
+    label = PROB_METRICS[metric][1]
+    return Notification.objects.create(
+        user=rule.user, title=f"{team_ko(rule.team.name)} {label} 확률 {rule.threshold:.0f}% {'이상' if direction == 'over' else '이하'}",
+        body=f'현재 {label} 확률 {cur}%입니다.')
+
+
+def evaluate_prob_rules(league, rows, user=None):
+    """리그의 확률 조건 알림을 평가한다. 이용권이 끝났으면 저장만 해 두고 현재 한도만큼만 평가한다."""
+    qs = AlertRule.objects.filter(league=league, kind__in=PROB_KINDS).select_related('user', 'team').order_by('user_id', 'id')
+    if user:
+        qs = qs.filter(user=user)
+    allowed, created = {}, []
+    for rule in qs:
+        if rule.user_id not in allowed:
+            cap = membership.limit(rule.user, 'prob_alerts')
+            ids = rule.user.rules.filter(kind__in=PROB_KINDS).order_by('id').values_list('id', flat=True)
+            allowed[rule.user_id] = set(ids if cap is None else ids[:cap])
+        row = rows.get(rule.team_id)
+        if rule.id in allowed[rule.user_id] and row:
+            notice = fire_prob_rule(rule, row)
+            if notice:
+                created.append(notice)
+    return created
+
+
 @transaction.atomic
-def notify_match_result(match, title_probs, change=None):
+def notify_match_result(match, title_probs, change=None, rows=None):
     """경기 종료 시: 예측 결과, 선호 구단 결과, 우승 확률 돌파 알림.
 
     change: (경기 전 확률, 경기 후 확률). 각각 {팀 id: {title, top, relegation}}. 주면 선호 구단 알림에 확률 변동을 덧붙인다.
@@ -163,6 +224,12 @@ def notify_match_result(match, title_probs, change=None):
     for user in AppUser.objects.select_related('favorite_team').filter(
             alert_title=True, favorite_team__league=match.league):
         check_title_threshold(user, title_probs)
+    if AlertRule.objects.filter(league=match.league, kind__in=PROB_KINDS).exists():
+        try:  # 조건 알림이 잘못돼도 경기 결과 처리(정산·알림)는 멈추지 않는다
+            with transaction.atomic():
+                evaluate_prob_rules(match.league, rows or league_rows(match.league))
+        except Exception:
+            log.exception('확률 조건 알림 평가 실패')
 
 
 def check_alerts(user):
@@ -199,4 +266,6 @@ def check_alerts(user):
                         body=f'{team_ko(m.home.name)} vs {team_ko(m.away.name)} · 이변 확률 {up}%'))
                     rule.last_fired_key = key
                     rule.save()
+    for league in {r.league for r in user.rules.filter(kind__in=PROB_KINDS).select_related('league')}:
+        created += evaluate_prob_rules(league, league_rows(league), user=user)
     return created

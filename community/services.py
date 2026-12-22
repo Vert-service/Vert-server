@@ -160,6 +160,9 @@ def fire_prob_rule(rule, row):
     """조건을 새로 만족한 순간에만 알린다. 조건이 풀렸다가 다시 만족하면 다시 알린다."""
     cur, met = prob_rule_state(rule, row)
     key = 'on' if met else ''
+    # 바뀐 것이 없으면 DB 를 건드리지 않는다. 오래 걸린 평가가 그 사이 저장된 'on' 을 지워 다시 알리게 되는 것을 막는다
+    if rule.last_fired_key == key:
+        return None
     # 수동 확인과 경기 종료 평가가 겹칠 수 있어, 읽어 둔 값이 아니라 DB 에서 상태를 바꾼 쪽만 알린다
     if not AlertRule.objects.filter(pk=rule.pk).exclude(last_fired_key=key).update(last_fired_key=key):
         return None

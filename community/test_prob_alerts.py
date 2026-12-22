@@ -143,3 +143,15 @@ class ProbAlertTests(TestCase):
         with patch('community.services.league_rows') as sim:
             self.assertEqual(self.add('prob_top_over', 80).status_code, 403)
         sim.assert_not_called()
+
+    def test_stale_unmet_evaluation_does_not_rearm(self):
+        self.add('prob_title_over', 50)
+        AlertRule.objects.update(last_fired_key='')
+        stale = AlertRule.objects.get()  # 더 오래된 평가가 '' 를 읽고 멈춰 있는 상황
+        high = rows(self.team, title=60.0)[self.team.id]
+        self.assertIsNotNone(fire_prob_rule(AlertRule.objects.get(), high))
+        self.assertIsNone(fire_prob_rule(stale, rows(self.team, title=10.0)[self.team.id]))
+        self.assertEqual(AlertRule.objects.get().last_fired_key, 'on')
+        self.assertIsNone(fire_prob_rule(AlertRule.objects.get(), high))
+        self.assertEqual(Notification.objects.count(), 1)
+

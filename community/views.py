@@ -353,6 +353,7 @@ def pro_simulate(request, league_id):
     return Response({'simulations': n, 'teams': rows})
 
 
+@xframe_options_exempt  # iframe 용 화면이라 다른 사이트에서 열 수 있어야 한다
 @api_view(['GET'])
 def pro_embed(request, league_id):
     """임베드 위젯 (iframe용 HTML)."""

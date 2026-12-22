@@ -115,7 +115,9 @@ class CommunityTests(TestCase):
                       {'simulations': 20000, 'team_params': {str(self.ars.id): {'attack': 2.0}}},
                       headers={'X-Api-Key': key})
         self.assertEqual(r.json()['simulations'], 20000)
-        self.assertEqual(self.client.get(f'/api/pro/embed/{self.lg.id}/?key={key}').status_code, 200)
+        embed = self.client.get(f'/api/pro/embed/{self.lg.id}/?key={key}')
+        self.assertEqual(embed.status_code, 200)
+        self.assertNotIn('X-Frame-Options', embed.headers)
 
 
 class DefaultAlertTests(TestCase):

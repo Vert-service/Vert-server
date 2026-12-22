@@ -40,6 +40,24 @@ class BriefingTests(TestCase):
             Match.objects.filter(pk=self.match.pk).update(kickoff=timezone.now() + timedelta(minutes=minutes))
             self.assertEqual(briefing.send_due(), 0)
 
+    def test_no_eligible_fan_leaves_match_unclaimed(self):
+        self.fan('free')
+        self.assertEqual(briefing.send_due(), 0)
+        self.match.refresh_from_db()
+        self.assertIsNone(self.match.briefed_at)
+        self.fan()  # 창 안에 구독해도 받는다
+        self.assertEqual(briefing.send_due(), 1)
+
+    def test_match_changed_after_listing_is_skipped(self):
+        self.fan()
+        for change in ({'status': 'live'}, {'played': True}, {'kickoff': timezone.now() + timedelta(hours=3)}):
+            stale = Match.objects.get(pk=self.match.pk)
+            Match.objects.filter(pk=stale.pk).update(**change)
+            self.assertEqual(briefing.brief_match(stale), 0)
+            self.assertFalse(Notification.objects.exists())
+            self.assertIsNone(Match.objects.get(pk=stale.pk).briefed_at)
+            Match.objects.filter(pk=stale.pk).update(status='scheduled', played=False, kickoff=stale.kickoff)
+
     def test_command_and_membership_features(self):
         self.fan('pro')
         out = StringIO()

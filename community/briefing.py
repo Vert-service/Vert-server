@@ -42,16 +42,24 @@ def _body(match, team_id):
     return f'{head}\n{line}' if line else head
 
 
+def _due(now):
+    return Match.objects.filter(status='scheduled', played=False, briefed_at__isnull=True,
+                                kickoff__gt=now, kickoff__lte=now + LEAD)
+
+
 @transaction.atomic  # 발송 표시와 알림 저장은 함께 반영되거나 함께 취소된다
-def brief_match(match, now):
-    # 여러 실행이 겹쳐도 처음 표시한 쪽만 보낸다
-    if not Match.objects.filter(pk=match.pk, briefed_at__isnull=True).update(briefed_at=now):
+def brief_match(match, now=None):
+    fans = AppUser.objects.filter(alert_favorite=True, favorite_team_id__in=[match.home_id, match.away_id])
+    users = [u for u in fans if membership.limit(u, 'kickoff_briefing')]
+    if not users:  # 받을 사람이 생길 수 있으니 발송 표시를 남기지 않는다
         return 0
+    # 표시 시점의 상태·킥오프로 다시 확인한다. 바뀐 경기는 남겨 두고, 겹친 실행은 처음 표시한 쪽만 보낸다
+    now = now or timezone.now()
+    if not _due(now).filter(pk=match.pk).update(briefed_at=now):
+        return 0
+    match = Match.objects.select_related('league', 'home', 'away').get(pk=match.pk)  # 잠긴 최신 값
     bodies, sent = {}, 0
-    users = AppUser.objects.filter(alert_favorite=True, favorite_team_id__in=[match.home_id, match.away_id])
     for user in users:
-        if not membership.limit(user, 'kickoff_briefing'):
-            continue
         team_id = user.favorite_team_id
         if team_id not in bodies:  # 같은 팀 팬에게는 한 번만 계산한다
             bodies[team_id] = _body(match, team_id)
@@ -64,7 +72,4 @@ def brief_match(match, now):
 
 def send_due(now=None):
     """지금부터 LEAD 안에 시작하는 경기의 브리핑을 보낸다. 반환: 만든 알림 수."""
-    now = now or timezone.now()
-    due = Match.objects.filter(status='scheduled', played=False, briefed_at__isnull=True,
-                               kickoff__gt=now, kickoff__lte=now + LEAD).select_related('league', 'home', 'away')
-    return sum(brief_match(m, now) for m in due)
+    return sum(brief_match(m, now) for m in _due(now or timezone.now()))

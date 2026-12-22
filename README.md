@@ -10,7 +10,7 @@ cp .env.example .env          # DB 기본값은 MySQL (테스트용으로만 DB_
 .venv/bin/python manage.py runserver 0.0.0.0:8000
 ```
 
-주요 API: `/api/leagues/`, `/api/leagues/<id>/{standings,fixtures,probabilities,simulate,scenarios,key-matches}/`
+주요 API: `/api/leagues/`, `/api/leagues/<id>/{standings,fixtures,probabilities,simulate,scenarios,key-matches,rooting}/`
 
 ## 추가 기능
 - 멀티 리그: `manage.py seed_leagues` (라리가/분데스리가/세리에A/K리그1)

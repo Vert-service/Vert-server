@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import TestCase
@@ -56,6 +57,25 @@ class RootingTests(TestCase):
         before = self.get(f'?team={self.me.id}').json()['base']
         Team.objects.filter(pk=self.me.pk).update(points=60)
         self.assertGreater(self.get(f'?team={self.me.id}').json()['base'], before)
+
+    def test_cache_follows_every_input(self):
+        with patch('matches.rooting._compute', return_value={'matches': []}) as compute:
+            def calls():
+                self.get(f'?team={self.me.id}')
+                return compute.call_count
+
+            self.assertEqual((calls(), calls()), (1, 1))  # 그대로면 다시 계산하지 않는다
+            later = Match.objects.get(league=self.lg, round=2)
+            changes = (
+                lambda: Match.objects.filter(pk=later.pk).update(status='cancelled'),  # 대상이 아닌 경기의 취소
+                lambda: Team.objects.filter(pk=self.c.pk).update(attack=1.5),
+                lambda: Team.objects.filter(pk=self.d.pk).update(defense=0.7),
+                lambda: Match.objects.filter(pk=self.other.pk).update(kickoff=self.other.kickoff + timedelta(hours=2)),
+                lambda: League.objects.filter(pk=self.lg.pk).update(top_spots=3),
+            )
+            for count, change in enumerate(changes, start=2):
+                change()
+                self.assertEqual(calls(), count)
 
     def test_validation_and_season_end(self):
         self.assertEqual(self.get('').status_code, 400)

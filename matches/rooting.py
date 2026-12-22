@@ -1,4 +1,5 @@
 """응원 가이드: 내 팀 경기가 아닌 다음 라운드 경기에서 어느 결과가 내 팀에 유리한지 계산한다."""
+import hashlib
 from datetime import timedelta
 
 from django.core.cache import cache
@@ -43,13 +44,10 @@ def next_matches(league, now=None):
     return list(qs.select_related('home', 'away').order_by('kickoff', 'id'))
 
 
-def _compute(league, team, matches):
-    teams = list(Team.objects.filter(league=league).values(
-        'id', 'points', 'goal_diff', 'goals_for', 'attack', 'defense'))
-    open_qs = Match.objects.filter(league=league, played=False).exclude(status='cancelled')
-    fixtures = [{'id': m.id, 'home': m.home_id, 'away': m.away_id} for m in open_qs]
+def _compute(league, team, matches, teams, open_matches):
+    fixtures = [{'id': m.id, 'home': m.home_id, 'away': m.away_id} for m in open_matches]
     live = {m.id: (m.home_goals or 0, m.away_goals or 0, max(0.0, (90 - m.minute) / 90), m.home_mult, m.away_mult)
-            for m in open_qs if m.status == 'live'}
+            for m in open_matches if m.status == 'live'}
 
     def row(overrides):
         rank, pts = engine.simulate(teams, fixtures, overrides, {}, n=SIMS, seed=SEED, live=live)
@@ -77,16 +75,28 @@ def _compute(league, team, matches):
     return {'team': team.id, 'metric': metric, 'label': LABELS[metric], 'base': base, 'matches': out}
 
 
+def _cache_key(league, team, matches, teams, open_matches):
+    """계산과 응답에 쓰는 값이 하나라도 바뀌면 다른 키가 된다."""
+    state = (
+        (league.champion_spots, league.top_spots, league.relegation_spots),
+        teams,
+        [(m.id, m.home_id, m.away_id, m.status, m.home_goals, m.away_goals, m.minute, m.home_mult, m.away_mult)
+         for m in open_matches],
+        [(m.id, m.round, m.kickoff, m.home.name, m.away.name) for m in matches],
+    )
+    return f'rooting:{league.id}:{team.id}:{hashlib.sha256(repr(state).encode()).hexdigest()}'
+
+
 def guide(league, team):
     matches = next_matches(league)
-    # 결과·라이브 상황·대상 경기가 바뀌면 새로 계산한다
-    state = hash((tuple(m.id for m in matches),
-                  tuple(Team.objects.filter(league=league).order_by('id').values_list('points', 'goal_diff', 'goals_for')),
-                  tuple(Match.objects.filter(league=league, status='live').order_by('id')
-                        .values_list('id', 'home_goals', 'away_goals', 'minute', 'home_mult', 'away_mult'))))
-    key = f'rooting:{league.id}:{team.id}:{state}'
+    # 키를 만든 값과 계산에 쓰는 값이 어긋나지 않게 한 번만 읽는다
+    teams = list(Team.objects.filter(league=league).order_by('id').values(
+        'id', 'points', 'goal_diff', 'goals_for', 'attack', 'defense'))
+    open_matches = list(Match.objects.filter(league=league, played=False).exclude(status='cancelled')
+                        .order_by('round', 'id'))
+    key = _cache_key(league, team, matches, teams, open_matches)
     result = cache.get(key)
     if result is None:
-        result = _compute(league, team, matches)
+        result = _compute(league, team, matches, teams, open_matches)
         cache.set(key, result, CACHE_SECONDS)
     return result

@@ -2,6 +2,7 @@
 import logging
 
 from django.db import transaction
+from django.utils import timezone
 
 from . import engine
 from .models import Match, Team, TimelinePoint
@@ -13,10 +14,15 @@ METRICS = (('title', '우승'), ('relegation', '강등'))
 log = logging.getLogger(__name__)
 
 
-def _probs(league, teams, fixtures):
-    rank, pts = engine.simulate(teams, fixtures, {}, {}, n=SIMS, seed=SEED)
+def _probs(league, teams, fixtures, live=None):
+    rank, pts = engine.simulate(teams, fixtures, {}, {}, n=SIMS, seed=SEED, live=live)
     probs = engine.summarize(teams, rank, pts, league.champion_spots, league.top_spots, league.relegation_spots)
     return {str(tid): {k: p[k] for k in ('title', 'top', 'relegation')} for tid, p in probs.items()}
+
+
+def _score(match):
+    """득점 없이 종료 처리된 경기는 점수가 비어 있을 수 있다 (apply_event 처럼 0으로 본다)."""
+    return match.home_goals or 0, match.away_goals or 0
 
 
 def _snapshot(league, upto=None):
@@ -26,19 +32,22 @@ def _snapshot(league, upto=None):
     """
     teams = {t['id']: t for t in Team.objects.filter(league=league).values(
         'id', 'points', 'goal_diff', 'goals_for', 'attack', 'defense')}
-    fixtures = []
+    fixtures, live = [], {}
     for m in Match.objects.filter(league=league).exclude(status='cancelled'):
         later = upto is not None and m.round > upto
-        if m.played and later and m.home_goals is not None and m.away_goals is not None:
+        if m.played and later:
             # 그 뒤에 치른 경기는 승점·득실에서 빼고 남은 경기로 되돌린다
-            for tid, gf, ga in ((m.home_id, m.home_goals, m.away_goals), (m.away_id, m.away_goals, m.home_goals)):
+            hg, ag = _score(m)
+            for tid, gf, ga in ((m.home_id, hg, ag), (m.away_id, ag, hg)):
                 teams[tid]['points'] -= 3 if gf > ga else 1 if gf == ga else 0
                 teams[tid]['goal_diff'] -= gf - ga
                 teams[tid]['goals_for'] -= gf
         elif m.played:
             continue
+        elif upto is None and m.status == 'live':  # 지난 라운드 되돌리기에는 지금의 라이브 상황을 섞지 않는다
+            live[m.id] = (*_score(m), max(0.0, (90 - m.minute) / 90), m.home_mult, m.away_mult)
         fixtures.append({'id': m.id, 'home': m.home_id, 'away': m.away_id})
-    return _probs(league, list(teams.values()), fixtures)
+    return _probs(league, list(teams.values()), fixtures, live)
 
 
 def current_round(league):
@@ -78,16 +87,19 @@ def backfill(league):
     for round_ in range(1, last + 1):
         if round_ in kept:
             continue
-        TimelinePoint.objects.update_or_create(
-            league=league, season=league.season, round=round_,
-            defaults={'data': _snapshot(league, upto=round_), 'estimated': True, 'ai_text': {}})
-        made += 1
+        values = {'data': _snapshot(league, upto=round_), 'estimated': True, 'ai_text': {}}
+        point, created = TimelinePoint.objects.get_or_create(
+            league=league, season=league.season, round=round_, defaults=values)
+        # 위에서 확인한 뒤에 record 가 실제 값을 썼을 수 있으므로, 아직 추정값일 때만 덮어쓴다
+        if created or TimelinePoint.objects.filter(pk=point.pk, estimated=True).update(**values, updated=timezone.now()):
+            made += 1
     return made
 
 
 def _result(match, team_id):
     home = match.home_id == team_id
-    gf, ga = (match.home_goals, match.away_goals) if home else (match.away_goals, match.home_goals)
+    hg, ag = _score(match)
+    gf, ga = (hg, ag) if home else (ag, hg)
     opponent = match.away if home else match.home
     return {'opponent': opponent.name, 'opponent_ko': team_ko(opponent.name), 'home': home,
             'goals_for': gf, 'goals_against': ga, 'outcome': 'W' if gf > ga else 'L' if gf < ga else 'D'}
@@ -123,7 +135,7 @@ def team_points(league, team):
     points = list(TimelinePoint.objects.filter(league=league, season=league.season))
     names = {str(t.id): team_ko(t.name) for t in Team.objects.filter(league=league)}
     matches = {}
-    qs = Match.objects.filter(league=league, played=True, home_goals__isnull=False, away_goals__isnull=False)
+    qs = Match.objects.filter(league=league, played=True)
     for m in qs.select_related('home', 'away'):
         if team.id in (m.home_id, m.away_id):
             matches.setdefault(m.round, []).append(_result(m, team.id))

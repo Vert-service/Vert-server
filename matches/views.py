@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view
@@ -255,12 +256,19 @@ def timeline_commentary(request, league_id, round_no):
     point = next((p for p in points if p['round'] == round_no), None)
     if point is None:
         raise NotFound('볼 수 있는 기록이 없어요')
-    text = point['ai_commentary']
+    draft, text = point['commentary'], point['ai_commentary']
     if not text:
-        text = ai.rewrite(point['commentary'])
+        text = ai.rewrite(draft)
         if text:
-            saved = TimelinePoint.objects.get(league=league, season=league.season, round=round_no)
-            saved.ai_text = {**saved.ai_text, str(team.id): text}
-            saved.save(update_fields=['ai_text', 'updated'])
-    return Response({'round': round_no, 'commentary': text or point['commentary'], 'ai': bool(text)})
+            with transaction.atomic():
+                saved = TimelinePoint.objects.select_for_update().get(
+                    league=league, season=league.season, round=round_no)
+                # AI 호출 사이에 기록·결과가 바뀌었으면 옛 초안으로 만든 문장은 버린다
+                current = next(p['commentary'] for p in timeline.team_points(league, team) if p['round'] == round_no)
+                if current == draft:
+                    saved.ai_text = {**saved.ai_text, str(team.id): text}
+                    saved.save(update_fields=['ai_text', 'updated'])
+                else:
+                    draft, text = current, None
+    return Response({'round': round_no, 'commentary': text or draft, 'ai': bool(text)})
 

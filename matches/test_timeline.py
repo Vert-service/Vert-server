@@ -103,3 +103,51 @@ class TimelineTests(TestCase):
         TimelinePoint.objects.all().delete()
         with patch('matches.timeline.record', side_effect=RuntimeError):
             timeline.record_safely(self.lg)  # 예외를 삼킨다
+
+    def test_fulltime_without_stored_score_counts_as_goalless_draw(self):
+        Match.objects.filter(league=self.lg, round=7).update(home_goals=None, away_goals=None)
+        Team.objects.filter(league=self.lg).update(points=0, goal_diff=0, goals_for=0)
+        match = Match.objects.get(league=self.lg, round=7)
+        Team.objects.filter(pk__in=(match.home_id, match.away_id)).update(points=1)
+        with patch('matches.timeline._probs', side_effect=lambda lg, teams, fixtures, live=None: {
+                str(t['id']): t['points'] for t in teams}):
+            data = timeline._snapshot(self.lg, upto=6)
+        self.assertEqual(data[str(match.home_id)], 0)  # 무승부 승점을 되돌렸다
+        team = match.home
+        timeline.record(self.lg)
+        result = timeline.team_points(self.lg, team)[-1]['results'][0]
+        self.assertEqual((result['outcome'], result['goals_for']), ('D', 0))
+
+    def test_live_state_applies_to_current_snapshot_only(self):
+        Match.objects.filter(league=self.lg, round=8).update(status='live', home_goals=3, away_goals=0, minute=80)
+        with patch('matches.engine.simulate', wraps=timeline.engine.simulate) as simulate:
+            timeline._snapshot(self.lg)
+            self.assertEqual(list(simulate.call_args.kwargs['live'].values()), [(3, 0, 10 / 90, 1.0, 1.0)])
+            timeline._snapshot(self.lg, upto=5)
+            self.assertEqual(simulate.call_args.kwargs['live'], {})
+
+    def test_backfill_keeps_real_value_written_while_computing(self):
+        real = {'1': {'title': 1, 'top': 1, 'relegation': 1}}
+
+        def racing(league, upto=None):
+            if upto == 3:  # 계산하는 사이에 record 가 실제 값을 남긴 상황
+                TimelinePoint.objects.create(league=league, season=league.season, round=3, data=real)
+            return {}
+
+        with patch('matches.timeline._snapshot', side_effect=racing):
+            self.assertEqual(timeline.backfill(self.lg), 6)
+        point = TimelinePoint.objects.get(round=3)
+        self.assertEqual((point.data, point.estimated), (real, False))
+
+    def test_ai_commentary_from_outdated_draft_is_discarded(self):
+        timeline.backfill(self.lg)
+
+        def racing(draft):  # AI 호출 중에 결과가 정정된 상황
+            Match.objects.filter(league=self.lg, round=7).update(home_goals=5)
+            return '옛 해설'
+
+        with patch('matches.ai.rewrite', side_effect=racing):
+            d = self.get(path='7/commentary/').json()
+        self.assertFalse(d['ai'])
+        self.assertIn('5', d['commentary'])
+        self.assertEqual(TimelinePoint.objects.get(round=7).ai_text, {})

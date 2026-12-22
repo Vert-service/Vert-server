@@ -17,6 +17,11 @@ class AppUser(models.Model):
     badge = models.CharField(max_length=20, blank=True)
     badges = models.JSONField(default=list, blank=True)
     api_key = models.CharField(max_length=40, blank=True, db_index=True)
+    # 크리에이터 이용권: 멤버쉽 단계와 별개인 애드온
+    creator = models.BooleanField(default=False)
+    creator_expires = models.DateTimeField(null=True, blank=True)  # 비어 있으면 기간 제한 없음
+    channel_name = models.CharField(max_length=20, blank=True)     # 공유 카드·위젯에 표시
+    widget_key = models.CharField(max_length=40, blank=True, db_index=True)  # 공개 위젯 주소용 (읽기 전용)
     created = models.DateTimeField(auto_now_add=True)
     # 기본 알림 설정
     alert_predictions = models.BooleanField(default=True)  # 내가 예측한 경기 결과

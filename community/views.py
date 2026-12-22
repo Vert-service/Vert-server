@@ -1,9 +1,14 @@
 import math
 from collections import defaultdict
 
+from django.core.cache import cache
 from django.db import transaction
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.html import format_html, format_html_join
+from django.views.decorators.clickjacking import xframe_options_exempt
+from django.views.decorators.http import require_GET
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
@@ -256,8 +261,38 @@ def membership_info(request):
     return Response({
         'plan': plan, 'expires': user.plan_expires.isoformat() if plan != membership.FREE and user.plan_expires else None,
         'api_key': user.api_key if plan == membership.PRO else None,
+        'creator': _creator_json(user),
         'tiers': [{'key': k, 'name': membership.NAMES[k], 'features': membership.features(k)} for k in membership.RANK],
     })
+
+
+def _creator_json(user):
+    active = membership.creator_active(user)
+    return {
+        'active': active,
+        'expires': user.creator_expires.isoformat() if active and user.creator_expires else None,
+        'channel_name': user.channel_name if active else '',
+        'widget_key': user.widget_key if active else None,
+        'api_key': user.api_key if active else None,
+        'features': membership.CREATOR_FEATURES,
+    }
+
+
+@api_view(['PATCH'])
+def creator_settings(request):
+    """{channel_name} → 공유 카드·위젯에 표시할 이름. 비우면 표시하지 않는다."""
+    user = get_user(request)
+    if not membership.creator_active(user):
+        raise PermissionDenied('크리에이터 이용권이 필요해요')
+    name = request.data.get('channel_name')
+    if not isinstance(name, str):
+        raise ValidationError({'channel_name': '문자열이어야 합니다'})
+    name = ' '.join(name.split())  # 줄바꿈·연속 공백 제거
+    if len(name) > 20:
+        raise ValidationError({'channel_name': '20자까지 쓸 수 있어요'})
+    user.channel_name = name
+    user.save(update_fields=['channel_name'])
+    return Response(_creator_json(user))
 
 
 def _points_json(user):
@@ -292,8 +327,8 @@ def point_redeem(request):
 # ---------- Pro ----------
 def _pro_user(request):
     key = request.headers.get('X-Api-Key') or request.query_params.get('key', '')
-    user = AppUser.objects.filter(api_key=key, plan='pro').first() if key else None
-    if not user or membership.plan_of(user) != membership.PRO:
+    user = AppUser.objects.filter(api_key=key).first() if key else None
+    if not user or (membership.plan_of(user) != membership.PRO and not membership.creator_active(user)):
         raise PermissionDenied('유효한 Pro API 키가 필요합니다')
     return user
 
@@ -332,6 +367,53 @@ def pro_embed(request, league_id):
     html = (f"<html><body style='font-family:sans-serif;background:#0e1116;color:#f2f4f8'>"
             f"<h4>{league.name} 우승 확률 · Vert</h4><table>{body}</table></body></html>")
     return HttpResponse(html)
+
+
+# ---------- 크리에이터 위젯 ----------
+WIDGET_CACHE_SECONDS = 300  # 공개 페이지에 붙으므로 방문마다 시뮬레이션하지 않는다
+WIDGET_THEMES = {'dark': ('#0e1116', '#f2f4f8'), 'light': ('#ffffff', '#0e1116')}
+
+
+def _widget_rows(league):
+    key = f'widget-rows:{league.id}'
+    rows = cache.get(key)
+    if rows is None:
+        rows = _run(league, {}, [], 10000, seed=7)
+        rows.sort(key=lambda r: -r['title'])
+        cache.set(key, rows, WIDGET_CACHE_SECONDS)
+    return rows
+
+
+@xframe_options_exempt  # 다른 사이트의 iframe 에 넣는 것이 목적이다
+@require_GET
+def creator_widget(request, league_id):
+    """?key=위젯키&theme=dark|light&team=id → 확률 표 HTML. team 이 없으면 우승 확률 상위 8팀."""
+    key = request.GET.get('key', '')
+    user = AppUser.objects.filter(widget_key=key).first() if key else None
+    if not membership.creator_active(user):
+        return HttpResponse('유효한 위젯 키가 필요합니다', status=403, content_type='text/plain; charset=utf-8')
+    league = get_object_or_404(League, pk=league_id)
+    rows = _widget_rows(league)
+    team = request.GET.get('team')
+    if team is None:
+        title = f'{league.name} 우승 확률'
+        body = format_html_join(
+            '', '<tr><td>{}</td><td><div style="background:#2ee6a6;height:8px;width:{}px"></div></td><td>{}%</td></tr>',
+            ((team_ko(r['name']), max(r['title'], 0.5) * 2, r['title']) for r in rows[:8]))
+    else:
+        row = next((r for r in rows if str(r['id']) == team), None)
+        if row is None:
+            raise Http404('팀을 찾을 수 없습니다')
+        title = f"{team_ko(row['name'])} · {league.name}"
+        body = format_html_join('', '<tr><td>{}</td><td>{}%</td></tr>',
+                                ((label, row[k]) for k, label in (('title', '우승'), ('top', '4강'), ('relegation', '강등'))))
+    background, color = WIDGET_THEMES.get(request.GET.get('theme'), WIDGET_THEMES['dark'])
+    by = f'{user.channel_name} · ' if user.channel_name else ''
+    return HttpResponse(format_html(
+        '<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">'
+        '<title>{}</title></head><body style="margin:0;padding:12px;font-family:sans-serif;background:{};color:{}">'
+        '<h4 style="margin:0 0 8px">{}</h4><table>{}</table><p style="font-size:11px;opacity:.6">{}Vert</p></body></html>',
+        title, background, color, title, body, by))
 
 
 # ---------- 경로 계산기 ----------

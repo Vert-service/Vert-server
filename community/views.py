@@ -153,11 +153,15 @@ def _add_prob_rule(user, d):
     league = get_object_or_404(League, pk=_int_field(d, 'league', 1, 2**31 - 1))
     team = get_object_or_404(Team, pk=_int_field(d, 'team', 1, 2**31 - 1), league=league)
     threshold = _int_field(d, 'threshold', 1, 99)
+    def require_room(u):
+        membership.require(u, 'prob_alerts', u.rules.filter(kind__in=services.PROB_KINDS).count() + 1,
+                           '확률 조건 알림은')
+
+    require_room(user)  # 한도가 찬 요청은 시뮬레이션 전에 거절한다
     row = services.league_rows(league)[team.id]  # 느려서 잠금 밖에서 계산
     with transaction.atomic():
         user = points.lock(user)
-        membership.require(user, 'prob_alerts', user.rules.filter(kind__in=services.PROB_KINDS).count() + 1,
-                           '확률 조건 알림은')
+        require_room(user)  # 동시 요청 대비, 잠금 안에서 다시 확인
         rule = AlertRule(user=user, league=league, team=team, kind=d['kind'], threshold=threshold)
         rule.last_fired_key = 'on' if services.prob_rule_state(rule, row)[1] else ''
         rule.save()

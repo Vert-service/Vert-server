@@ -155,14 +155,15 @@ def prob_rule_state(rule, row):
     return cur, (cur >= rule.threshold if direction == 'over' else cur <= rule.threshold)
 
 
+@transaction.atomic  # 상태 변경과 알림 저장은 함께 반영되거나 함께 취소된다
 def fire_prob_rule(rule, row):
     """조건을 새로 만족한 순간에만 알린다. 조건이 풀렸다가 다시 만족하면 다시 알린다."""
     cur, met = prob_rule_state(rule, row)
     key = 'on' if met else ''
-    if rule.last_fired_key == key:
+    # 수동 확인과 경기 종료 평가가 겹칠 수 있어, 읽어 둔 값이 아니라 DB 에서 상태를 바꾼 쪽만 알린다
+    if not AlertRule.objects.filter(pk=rule.pk).exclude(last_fired_key=key).update(last_fired_key=key):
         return None
     rule.last_fired_key = key
-    rule.save(update_fields=['last_fired_key'])
     if not met:
         return None
     _, metric, direction = rule.kind.split('_')

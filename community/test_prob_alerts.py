@@ -4,7 +4,7 @@ from django.core.management import call_command
 from django.test import TestCase
 
 from community.models import AlertRule, AppUser, Notification
-from community.services import evaluate_prob_rules, league_rows, notify_match_result
+from community.services import evaluate_prob_rules, fire_prob_rule, league_rows, notify_match_result
 from matches.models import League, Match, Team
 
 H = {'X-Device-Id': 'prob-device-0001'}
@@ -120,3 +120,26 @@ class ProbAlertTests(TestCase):
         tiers = {t['key']: t['features'] for t in self.client.get('/api/membership/', headers=H).json()['tiers']}
         self.assertIn('확률 조건 알림 1개', tiers['free'])
         self.assertIn('확률 조건 알림 20개', tiers['pro'])
+
+    def test_stale_evaluator_does_not_notify_twice(self):
+        self.add('prob_title_over', 50)
+        AlertRule.objects.update(last_fired_key='')
+        first, stale = AlertRule.objects.get(), AlertRule.objects.get()  # 두 평가가 같은 상태를 읽은 상황
+        row = rows(self.team, title=60.0)[self.team.id]
+        self.assertIsNotNone(fire_prob_rule(first, row))
+        self.assertIsNone(fire_prob_rule(stale, row))
+        self.assertEqual(Notification.objects.count(), 1)
+
+    def test_claim_is_rolled_back_when_notification_fails(self):
+        self.add('prob_title_over', 50)
+        AlertRule.objects.update(last_fired_key='')
+        with patch('community.services.Notification.objects.create', side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                fire_prob_rule(AlertRule.objects.get(), rows(self.team, title=60.0)[self.team.id])
+        self.assertEqual(AlertRule.objects.get().last_fired_key, '')  # 다음 평가에서 다시 알릴 수 있다
+
+    def test_rejects_full_quota_before_simulating(self):
+        self.assertEqual(self.add().status_code, 200)
+        with patch('community.services.league_rows') as sim:
+            self.assertEqual(self.add('prob_top_over', 80).status_code, 403)
+        sim.assert_not_called()

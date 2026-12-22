@@ -23,4 +23,6 @@ urlpatterns = [
     path('pro/status/', views.pro_status),
     path('pro/leagues/<int:league_id>/simulate/', views.pro_simulate),
     path('pro/embed/<int:league_id>/', views.pro_embed),
+    path('creator/', views.creator_settings),
+    path('widget/<int:league_id>/', views.creator_widget),
 ]

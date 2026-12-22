@@ -63,6 +63,10 @@ def new_api_key():
     return 'vk_' + secrets.token_hex(16)
 
 
+def new_widget_key():
+    return 'wk_' + secrets.token_hex(16)
+
+
 @transaction.atomic
 def settle(league, champion_team, top_team_ids):
     """시즌 종료 정산. 적중 시 stake * (100 / AI확률) 배당(최대 20배), 실패 시 stake 차감."""

@@ -25,6 +25,18 @@ def plan_of(user):
     return user.plan
 
 
+CREATOR_FEATURES = [
+    '공유 카드의 Vert 문구 대신 내 채널명 표시',
+    '내 사이트·블로그에 붙이는 확률 위젯',
+    'API 키 (최대 5만 회 시뮬레이션)',
+]
+
+
+def creator_active(user):
+    """크리에이터 애드온은 멤버쉽 단계와 무관하다."""
+    return bool(user and user.creator and (not user.creator_expires or user.creator_expires > timezone.now()))
+
+
 def limit(user, key):
     return LIMITS[plan_of(user)][key]
 

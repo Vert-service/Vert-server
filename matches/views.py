@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view
@@ -176,7 +177,7 @@ def key_matches(request, league_id):
 # ---------- Matchday Live ----------
 import os  # noqa: E402
 
-from rest_framework.exceptions import PermissionDenied  # noqa: E402
+from rest_framework.exceptions import NotFound, PermissionDenied  # noqa: E402
 
 from .live import apply_event, snapshot_data  # noqa: E402
 from .models import MatchEvent, ProbSnapshot  # noqa: E402
@@ -220,3 +221,54 @@ def live_overview(request, league_id):
         'timeline': timeline,
         'names_ko': {n: team_ko(n) for n in names.values()},  # timeline 의 title 키(영문) → 한글
     })
+
+
+# ---------- 확률 타임라인 ----------
+from . import ai, timeline  # noqa: E402
+from .models import TimelinePoint  # noqa: E402
+
+
+def _timeline_access(request, league_id):
+    """(리그, 팀, 볼 수 있는 점 목록, 잠긴 라운드 수). 멤버쉽에 따라 최근 라운드만 열린다."""
+    from community import membership  # 순환 참조 방지
+    from community.services import find_user
+    league = get_object_or_404(League, pk=league_id)
+    if 'team' not in request.query_params:
+        raise ValidationError({'team': '필수 항목입니다'})
+    team = get_object_or_404(Team, pk=_int(request.query_params['team'], 'team'), league=league)
+    points = timeline.team_points(league, team)
+    limit = membership.limit(find_user(request), 'timeline_rounds')
+    visible = points if limit is None else points[-limit:]
+    return league, team, visible, len(points) - len(visible)
+
+
+@api_view(['GET'])
+def probability_timeline(request, league_id):
+    """?team=id → 라운드별 우승·4강·강등 확률과 해설."""
+    _, team, points, locked = _timeline_access(request, league_id)
+    return Response({'team': team.id, 'locked': locked, 'points': points})
+
+
+@api_view(['GET'])
+def timeline_commentary(request, league_id, round_no):
+    """한 라운드의 해설을 AI 로 다듬는다. 성공한 문장은 저장해 다시 호출하지 않는다."""
+    league, team, points, _ = _timeline_access(request, league_id)
+    point = next((p for p in points if p['round'] == round_no), None)
+    if point is None:
+        raise NotFound('볼 수 있는 기록이 없어요')
+    draft, text = point['commentary'], point['ai_commentary']
+    if not text:
+        text = ai.rewrite(draft)
+        if text:
+            with transaction.atomic():
+                saved = TimelinePoint.objects.select_for_update().get(
+                    league=league, season=league.season, round=round_no)
+                # AI 호출 사이에 기록·결과가 바뀌었으면 옛 초안으로 만든 문장은 버린다
+                current = next(p['commentary'] for p in timeline.team_points(league, team) if p['round'] == round_no)
+                if current == draft:
+                    saved.ai_text = {**saved.ai_text, str(team.id): text}
+                    saved.save(update_fields=['ai_text', 'updated'])
+                else:
+                    draft, text = current, None
+    return Response({'round': round_no, 'commentary': text or draft, 'ai': bool(text)})
+

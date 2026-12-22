@@ -5,7 +5,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from community.services import notify_match_result
-from matches import sync
+from matches import sync, timeline
 from matches.models import League, Match
 from matches.providers import football_data
 from matches.views import _run
@@ -51,6 +51,7 @@ class Command(BaseCommand):
                         change = (before, after) if before and len(finished) == 1 else None
                         for match in finished:
                             notify_match_result(match, probs, change=change, rows=after)
+                        timeline.record_safely(league)
             except Exception as e:  # 한 리그의 실패가 반복 실행을 멈추지 않게 한다
                 league.refresh_from_db()
                 self.stderr.write(f'{league.code}: 반영 실패 ({e!r})')

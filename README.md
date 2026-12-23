@@ -19,6 +19,7 @@ cp .env.example .env          # DB 기본값은 MySQL (테스트용으로만 DB_
 - 알림: 규칙(`/api/alerts/rules/`) + `/api/alerts/check/` (인앱 알림함, 기기 토큰은 `/api/devices/`에 저장만)
 - Pro: `manage.py grant_pro <device_id>` 후 `X-Api-Key`로 `/api/pro/...`. 사이트에 붙이는 iframe 은 `/api/pro/embed/<league_id>/?key=<widget_key>` (`/api/membership/` 의 `widget_key`, API 키는 넣지 말 것)
 - 크리에이터(애드온): `manage.py grant_creator <device_id> [--days N] [--revoke]` → 위젯 `/api/widget/<league_id>/?key=<widget_key>`, 채널명 `PATCH /api/creator/`
+- 스토어 구독(RevenueCat): `.env` 에 `REVENUECAT_SECRET_KEY`, `REVENUECAT_WEBHOOK_AUTH`. 웹훅 주소는 `/api/webhooks/revenuecat/`, entitlement 이름은 `plus`·`pro`·`creator`. 구매 직후 앱은 `POST /api/membership/sync/` 를 호출
 - 선호 선택용 카탈로그: `manage.py import_catalog` (Wikidata에서 축구·야구·농구·배구 리그와 구단), `GET /api/catalog/{sports,leagues}/`. 선수는 구단별 최초 조회 시 가져와 캐시
 - 회원: `/api/auth/{email/request,email/verify,signup,login,logout,me}/`, 로그인 후 `Authorization: Token <token>`. 메일은 `.env`의 `EMAIL_*`, 비어 있으면 콘솔 출력
 - 기본 알림: `/api/alerts/preferences/`(5% 단위, 기본 50%), 경기 예측 `/api/leagues/<id>/match-predictions/`. 경기 종료 시 예측·선호 구단 결과와 우승 확률 돌파 알림 생성

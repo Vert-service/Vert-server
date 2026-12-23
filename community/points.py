@@ -70,14 +70,17 @@ def redeem(user, key):
         raise ValidationError({'detail': '없는 상품이에요'})
     user = AppUser.objects.select_for_update().get(pk=user.pk)
     current = membership.plan_of(user)
-    if current != membership.FREE and not user.plan_expires:
+    granted = membership.granted_plan(user)
+    if granted != membership.FREE and not user.plan_expires:
         raise ValidationError({'detail': '기간 제한 없는 멤버쉽을 이용 중이에요'})
     if membership.RANK[current] > membership.RANK[item['plan']]:
         raise ValidationError({'detail': '더 높은 멤버쉽을 이용 중이에요'})
+    if membership.RANK[membership.store_plan(user)] >= membership.RANK[item['plan']]:
+        raise ValidationError({'detail': '구독 중인 멤버쉽이 있어요'})  # 구독과 겹쳐 포인트가 버려지지 않게
     if available(user) < item['cost']:
         raise ValidationError({'detail': '포인트가 부족해요'})
     add(user, -item['cost'], item['name'])
-    start = user.plan_expires if membership.plan_of(user) == item['plan'] else timezone.now()
+    start = user.plan_expires if granted == item['plan'] else timezone.now()
     user.plan, user.plan_expires = item['plan'], start + timedelta(days=item['days'])
     fields = ['plan', 'plan_expires']
     if user.plan == membership.PRO and not user.api_key:

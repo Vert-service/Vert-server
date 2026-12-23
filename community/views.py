@@ -1,6 +1,8 @@
+import hmac
 import math
 from collections import defaultdict
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
 from django.http import Http404, HttpResponse
@@ -18,7 +20,7 @@ from matches.models import League, Match, Team
 from matches.names import team_ko
 from matches.views import _run
 
-from . import membership, pathcalc, points, ranking, services
+from . import membership, pathcalc, points, ranking, services, store
 from .models import AlertRule, AppUser, DeviceToken, MatchPrediction, Notification, PathRun, Prediction, SavedPath
 from .services import check_alerts, get_user, user_json
 
@@ -256,17 +258,54 @@ def match_predictions(request, league_id):
 # ---------- 멤버쉽 / 포인트 ----------
 @api_view(['GET'])
 def membership_info(request):
+    return Response(_membership_json(get_user(request)))
+
+
+@api_view(['POST'])
+def membership_sync(request):
+    """구매·복원 직후 앱이 호출한다. 구독 상태를 RevenueCat 에서 읽어 반영한다."""
     user = get_user(request)
+    try:
+        store.refresh(user)
+    except store.StoreError:
+        return Response({'detail': '구독 상태를 확인하지 못했어요. 잠시 후 다시 시도해 주세요'}, status=503)
+    return Response(_membership_json(user))
+
+
+@api_view(['POST'])
+def revenuecat_webhook(request):
+    """이벤트에 담긴 유저들의 구독 상태를 다시 읽는다. 200 이 아니면 RevenueCat 이 다시 보낸다."""
+    expected = settings.REVENUECAT_WEBHOOK_AUTH
+    if not expected or not hmac.compare_digest(request.headers.get('Authorization', '').encode(), expected.encode()):
+        raise PermissionDenied('허용되지 않은 요청입니다')
+    event = request.data.get('event') if isinstance(request.data, dict) else None
+    if not isinstance(event, dict):
+        raise ValidationError({'event': '이벤트가 없습니다'})
+    ids = [event.get('app_user_id'), event.get('original_app_user_id')]
+    for key in ('aliases', 'transferred_from', 'transferred_to'):
+        ids += event.get(key) or []
+    for user in AppUser.objects.filter(store_id__in=[i for i in ids if isinstance(i, str) and i]):
+        try:
+            store.refresh(user)
+        except store.StoreError:
+            return Response({'detail': '다시 보내 주세요'}, status=503)
+    return Response({'ok': True})
+
+
+def _membership_json(user):
     plan = membership.plan_of(user)
     if plan == membership.PRO and not user.widget_key:
         _issue_widget_key(user)
-    return Response({
-        'plan': plan, 'expires': user.plan_expires.isoformat() if plan != membership.FREE and user.plan_expires else None,
+    expires = membership.plan_expires(user)
+    return {
+        'plan': plan, 'expires': expires.isoformat() if expires else None,
+        'store_user_id': store.store_id(user),
+        'store_plan': membership.store_plan(user),
         'api_key': user.api_key if plan == membership.PRO else None,
         'widget_key': user.widget_key if plan == membership.PRO else None,
         'creator': _creator_json(user),
         'tiers': [{'key': k, 'name': membership.NAMES[k], 'features': membership.features(k)} for k in membership.RANK],
-    })
+    }
 
 
 def _issue_widget_key(user):
@@ -277,9 +316,11 @@ def _issue_widget_key(user):
 
 def _creator_json(user):
     active = membership.creator_active(user)
+    expires = membership.creator_expires(user)
     return {
         'active': active,
-        'expires': user.creator_expires.isoformat() if active and user.creator_expires else None,
+        'subscribed': membership.creator_subscribed(user),
+        'expires': expires.isoformat() if expires else None,
         'channel_name': user.channel_name if active else '',
         'widget_key': user.widget_key if active else None,
         'api_key': user.api_key if active else None,

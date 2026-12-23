@@ -44,11 +44,14 @@ def plan_of(user):
 
 def plan_expires(user):
     """적용 중인 단계의 만료 시각. 무료이거나 기간 제한이 없으면 None."""
-    plan = plan_of(user)
+    if user is None:
+        return None
+    # 단계는 한 번씩만 판정한다. 다시 판정하면 그 사이에 만료돼 후보가 없어질 수 있다
+    grants = ((granted_plan(user), user.plan_expires), (store_plan(user), user.store_plan_expires))
+    plan = max((tier for tier, _ in grants), key=RANK.get)
     if plan == FREE:
         return None
-    ends = [end for tier, end in ((granted_plan(user), user.plan_expires), (store_plan(user), user.store_plan_expires))
-            if tier == plan]
+    ends = [end for tier, end in grants if tier == plan]
     return None if None in ends else max(ends)
 
 

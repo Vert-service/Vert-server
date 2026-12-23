@@ -45,6 +45,22 @@ class StoreTests(TestCase):
     def test_grace_period_counts_as_active(self):
         self.assertEqual(self.sync({'plus': ent(-1, grace=3)}).json()['plan'], 'plus')
 
+    def test_expiry_while_reading_does_not_fail(self):
+        now = timezone.now()
+        user = AppUser(plan='plus', plan_expires=now + timedelta(seconds=1))
+        later = now + timedelta(seconds=2)
+        with patch.object(membership.timezone, 'now', side_effect=[now, later, later, later]):
+            self.assertEqual(membership.plan_expires(user), user.plan_expires)
+
+    def test_points_pass_starts_now_if_it_expired_after_the_check(self):
+        self.client.get('/api/me/', headers=H)
+        AppUser.objects.filter(pk=self.user().pk).update(
+            plan='pro', plan_expires=timezone.now() - timedelta(hours=1), points=10000)
+        with patch.object(membership, 'granted_plan', return_value='pro'):  # 판정 직후 만료된 상황
+            r = self.client.post('/api/points/redeem/', {'item': 'pro_1d'}, content_type=JSON, headers=H)
+        self.assertEqual(r.status_code, 200)
+        self.assertGreater(self.user().plan_expires, timezone.now() + timedelta(hours=23))
+
     def test_points_cannot_overlap_a_subscription(self):
         self.sync({'plus': ent(30)})
         AppUser.objects.filter(pk=self.user().pk).update(points=10000)

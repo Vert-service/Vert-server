@@ -80,7 +80,9 @@ def redeem(user, key):
     if available(user) < item['cost']:
         raise ValidationError({'detail': '포인트가 부족해요'})
     add(user, -item['cost'], item['name'])
-    start = user.plan_expires if granted == item['plan'] else timezone.now()
+    now = timezone.now()
+    # 같은 단계는 남은 기간에 이어 붙인다. 판정한 뒤 만료됐으면 지금부터 센다
+    start = max(user.plan_expires, now) if granted == item['plan'] else now
     user.plan, user.plan_expires = item['plan'], start + timedelta(days=item['days'])
     fields = ['plan', 'plan_expires']
     if user.plan == membership.PRO and not user.api_key:

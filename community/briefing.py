@@ -49,15 +49,16 @@ def _due(now):
 
 @transaction.atomic  # 발송 표시와 알림 저장은 함께 반영되거나 함께 취소된다
 def brief_match(match, now=None):
-    fans = AppUser.objects.filter(alert_favorite=True, favorite_team_id__in=[match.home_id, match.away_id])
-    users = [u for u in fans if membership.limit(u, 'kickoff_briefing')]
-    if not users:  # 받을 사람이 생길 수 있으니 발송 표시를 남기지 않는다
-        return 0
     # 표시 시점의 상태·킥오프로 다시 확인한다. 바뀐 경기는 남겨 두고, 겹친 실행은 처음 표시한 쪽만 보낸다
     now = now or timezone.now()
     if not _due(now).filter(pk=match.pk).update(briefed_at=now):
         return 0
     match = Match.objects.select_related('league', 'home', 'away').get(pk=match.pk)  # 잠긴 최신 값
+    fans = AppUser.objects.filter(alert_favorite=True, favorite_team_id__in=[match.home_id, match.away_id])
+    users = [u for u in fans if membership.limit(u, 'kickoff_briefing')]
+    if not users:  # 받을 사람이 생길 수 있으니 발송 표시를 되돌린다
+        transaction.set_rollback(True)
+        return 0
     bodies, sent = {}, 0
     for user in users:
         team_id = user.favorite_team_id

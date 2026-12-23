@@ -3,6 +3,7 @@ from io import StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
+from django.db.models.signals import pre_save
 from django.test import TestCase
 from django.utils import timezone
 
@@ -54,6 +55,18 @@ class SeasonTests(TestCase):
         self.assertEqual(Match.objects.filter(league=self.lg).count(), 1)
         finished = sync.apply(League.objects.get(pk=self.lg.pk), feed('finished', (2, 0)))
         self.assertEqual(len(finished), 1)
+
+    def test_sync_keeps_briefing_claim_made_while_saving(self):
+        sync.apply(self.lg, feed())
+        claimed = timezone.now()
+
+        def claim(instance, **kwargs):  # 동기화가 경기를 읽은 뒤, 저장하기 직전에 브리핑이 표시된 상황
+            Match.objects.filter(pk=instance.pk).update(briefed_at=claimed)
+
+        pre_save.connect(claim, sender=Match)
+        self.addCleanup(pre_save.disconnect, claim, sender=Match)
+        sync.apply(League.objects.get(pk=self.lg.pk), feed())
+        self.assertEqual(Match.objects.get(league=self.lg).briefed_at, claimed)
 
     def test_only_next_two_days_and_free_limit(self):
         rows = self.client.get(self.url('match-predictions/'), headers=H).json()

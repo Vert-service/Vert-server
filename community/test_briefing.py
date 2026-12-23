@@ -58,6 +58,15 @@ class BriefingTests(TestCase):
             self.assertIsNone(Match.objects.get(pk=stale.pk).briefed_at)
             Match.objects.filter(pk=stale.pk).update(status='scheduled', played=False, kickoff=stale.kickoff)
 
+    def test_recipients_follow_teams_changed_after_listing(self):
+        c = Team.objects.create(league=self.lg, name='Ccc', short_name='CCC')
+        self.fan()  # Aaa 팬
+        new_fan = AppUser.objects.create(device_id='brief-new-team', nickname='새팬', plan='plus', favorite_team=c)
+        stale = Match.objects.get(pk=self.match.pk)
+        Match.objects.filter(pk=stale.pk).update(home=c)
+        self.assertEqual(briefing.brief_match(stale), 1)
+        self.assertEqual(Notification.objects.get().user, new_fan)
+
     def test_command_and_membership_features(self):
         self.fan('pro')
         out = StringIO()

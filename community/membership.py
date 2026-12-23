@@ -19,13 +19,40 @@ LIMITS = {
 }
 
 
-def plan_of(user):
-    """기간이 지난 이용권은 무료로 본다."""
-    if user is None or user.plan not in RANK:
-        return FREE
-    if user.plan_expires and user.plan_expires <= timezone.now():
+def _live(expires):
+    return not expires or expires > timezone.now()
+
+
+def granted_plan(user):
+    """관리자·포인트로 받은 이용권. 기간이 지난 것은 무료로 본다."""
+    if user is None or user.plan not in RANK or not _live(user.plan_expires):
         return FREE
     return user.plan
+
+
+def store_plan(user):
+    """스토어에서 구독 중인 이용권."""
+    if user is None or user.store_plan not in RANK or not _live(user.store_plan_expires):
+        return FREE
+    return user.store_plan
+
+
+def plan_of(user):
+    """지급분과 구독 중 높은 단계를 적용한다."""
+    return max(granted_plan(user), store_plan(user), key=RANK.get)
+
+
+def plan_expires(user):
+    """적용 중인 단계의 만료 시각. 무료이거나 기간 제한이 없으면 None."""
+    if user is None:
+        return None
+    # 단계는 한 번씩만 판정한다. 다시 판정하면 그 사이에 만료돼 후보가 없어질 수 있다
+    grants = ((granted_plan(user), user.plan_expires), (store_plan(user), user.store_plan_expires))
+    plan = max((tier for tier, _ in grants), key=RANK.get)
+    if plan == FREE:
+        return None
+    ends = [end for tier, end in grants if tier == plan]
+    return None if None in ends else max(ends)
 
 
 CREATOR_FEATURES = [
@@ -35,9 +62,27 @@ CREATOR_FEATURES = [
 ]
 
 
+def creator_granted(user):
+    return bool(user and user.creator and _live(user.creator_expires))
+
+
+def creator_subscribed(user):
+    return bool(user and user.store_creator and _live(user.store_creator_expires))
+
+
 def creator_active(user):
     """크리에이터 애드온은 멤버쉽 단계와 무관하다."""
-    return bool(user and user.creator and (not user.creator_expires or user.creator_expires > timezone.now()))
+    return creator_granted(user) or creator_subscribed(user)
+
+
+def creator_expires(user):
+    """이용 중이 아니거나 기간 제한이 없으면 None."""
+    ends = []
+    if creator_granted(user):
+        ends.append(user.creator_expires)
+    if creator_subscribed(user):
+        ends.append(user.store_creator_expires)
+    return None if not ends or None in ends else max(ends)
 
 
 def limit(user, key):

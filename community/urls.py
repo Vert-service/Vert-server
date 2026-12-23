@@ -17,6 +17,8 @@ urlpatterns = [
     path('notifications/', views.notifications),
     path('devices/', views.register_device),
     path('membership/', views.membership_info),
+    path('membership/sync/', views.membership_sync),
+    path('webhooks/revenuecat/', views.revenuecat_webhook),
     path('points/', views.point_status),
     path('points/checkin/', views.point_checkin),
     path('points/redeem/', views.point_redeem),

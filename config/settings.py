@@ -191,3 +191,7 @@ CORS_ALLOW_HEADERS = (*default_headers, 'x-device-id', 'x-admin-key', 'x-api-key
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+
+# 스토어 구독 (RevenueCat). 비우면 구독 확인·웹훅이 꺼진다
+REVENUECAT_SECRET_KEY = os.getenv('REVENUECAT_SECRET_KEY', '')
+REVENUECAT_WEBHOOK_AUTH = os.getenv('REVENUECAT_WEBHOOK_AUTH', '')  # 대시보드 웹훅의 Authorization 값과 같게

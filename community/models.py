@@ -22,6 +22,12 @@ class AppUser(models.Model):
     creator_expires = models.DateTimeField(null=True, blank=True)  # 비어 있으면 기간 제한 없음
     channel_name = models.CharField(max_length=20, blank=True)     # 공유 카드·위젯에 표시
     widget_key = models.CharField(max_length=40, blank=True, db_index=True)  # 공개 위젯 주소용 (읽기 전용)
+    # 스토어 구독: 관리자·포인트 지급분과 따로 저장해, 구독이 끝나도 지급받은 이용권은 남는다
+    store_id = models.CharField(max_length=40, blank=True, db_index=True)  # RevenueCat 유저 식별자
+    store_plan = models.CharField(max_length=10, default='free')
+    store_plan_expires = models.DateTimeField(null=True, blank=True)  # 비어 있으면 기간 제한 없음
+    store_creator = models.BooleanField(default=False)
+    store_creator_expires = models.DateTimeField(null=True, blank=True)
     created = models.DateTimeField(auto_now_add=True)
     # 기본 알림 설정
     alert_predictions = models.BooleanField(default=True)  # 내가 예측한 경기 결과

@@ -47,6 +47,9 @@ def _strength(teams):
     ) for t in teams}
 
 
+SYNCED_MATCH_FIELDS = ['round', 'kickoff', 'status', 'home', 'away', 'home_goals', 'away_goals', 'played', 'minute']
+
+
 @transaction.atomic
 def apply(league, data):
     """반환: 이번에 새로 끝난 경기 목록."""
@@ -99,7 +102,8 @@ def apply(league, data):
             match.minute = _playing_minute(match.kickoff)
         else:
             match.minute = 90 if match.played else 0
-        match.save()
+        # 읽은 뒤 저장된 briefed_at 등을 옛 값으로 덮지 않도록 동기화가 관리하는 필드만 저장한다
+        match.save(update_fields=SYNCED_MATCH_FIELDS if match.pk else None)
         if newly and not first_sync:
             finished.append(match)
     league.season, league.synced_at = data['season'], timezone.now()
